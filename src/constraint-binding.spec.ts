@@ -146,3 +146,12 @@ it('requires repeated result arguments to agree when the parameter is inferred',
     expect(runtime(4).encodeCell(record).equals(beginCell().storeUint(1, 4).endCell())).toBe(true);
     expect(() => runtime(5).encodeCell(record)).toThrow(TLBDataError);
 });
+
+it('round-trips a bigint field bound to a numeric result argument', () => {
+    const runtime = runtimeBy('_ x:(## 64) = Item x; _ i:(Item 5) = Box;');
+    const wire = beginCell().storeUint(5, 64).endCell();
+    const data = runtime.decodeCell(wire);
+    expect(data).toEqual({ kind: 'Box', i: { kind: 'Item', x: 5n } });
+    expect(runtime.encodeCell(data).equals(wire)).toBe(true);
+    expect(() => runtime.encodeCell({ kind: 'Box', i: { kind: 'Item', x: 6n } })).toThrow('Conflicting parameter x');
+});

@@ -31,3 +31,15 @@ it.each(['_ rest:Cell', 'unknown$_ op:uint32 query_id:uint64'])('tries a matchin
     expect(r.decodeCell(wire, { rootType: 'Msg' })).toEqual(msg);
     expect(r.decodeCell(wire)).toEqual({ kind: 'Box', msg });
 });
+
+it('uses the catch-all only when the transfer tag does not match', () => {
+    const runtime = runtimeBy('transfer#0f8a7ea5 query_id:uint64 = Msg; _ rest:Cell = Msg; _ msg:Msg = Box;');
+    const unknown = beginCell().storeUint(123, 32).endCell();
+    const decoded = runtime.decodeCell(unknown);
+    expect(decoded).toMatchObject({ kind: 'Box', msg: { kind: 'Msg__' } });
+    expect(runtime.encodeCell(decoded).equals(unknown)).toBe(true);
+    const truncated = beginCell().storeUint(0x0f8a7ea5, 32).endCell();
+    for (const rootType of ['Msg', 'Box', undefined]) {
+        expect(() => runtime.decodeCell(truncated, { rootType })).toThrow(/out of bounds/);
+    }
+});

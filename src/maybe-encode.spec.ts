@@ -33,3 +33,29 @@ it('preserves the legacy Maybe wrappers when the schema omits their declarations
     expect(legacy.encodeCell({ kind: 'Box', entry: { kind: 'Maybe_nothing' } }).equals(absent)).toBe(true);
     expect(legacy.encodeCell({ kind: 'Box', entry: { kind: 'Maybe_just', value: 42 } }).equals(present)).toBe(true);
 });
+
+it.each([runtimeBy, parseTLB])('uses the declared Maybe tag and field for shorthand', (make) => {
+    const r = make('none$1 {X:Type} = Maybe X; some$0 {X:Type} item:X = Maybe X; _ m:(Maybe uint8) tail:uint8 = Box;');
+    for (const m of [12, null]) {
+        const body = beginCell().storeBit(m === null);
+        if (m !== null) body.storeUint(m, 8);
+        const wire = body.storeUint(31, 8).endCell();
+        const explicit = {
+            kind: 'Box',
+            m: m === null ? { kind: 'Maybe_none' } : { kind: 'Maybe_some', item: m },
+            tail: 31,
+        };
+        expect(r.encodeCell({ kind: 'Box', m, tail: 31 }).equals(wire)).toBe(true);
+        expect(r.decodeCell(wire)).toEqual(explicit);
+        expect(r.encodeCell(explicit).equals(wire)).toBe(true);
+    }
+});
+
+it('requires an explicit Maybe variant when two constructors accept a payload', () => {
+    const r = runtimeBy('a$0 {X:Type} x:X = Maybe X; b$1 {X:Type} y:X = Maybe X; _ m:(Maybe uint8) = Box;');
+    expect(() => r.encodeCell({ kind: 'Box', m: 12 })).toThrow(
+        'Maybe shorthand requires a unique matching constructor',
+    );
+    const explicit = { kind: 'Box', m: { kind: 'Maybe_b', y: 12 } };
+    expect(r.decodeCell(r.encodeCell(explicit))).toEqual(explicit);
+});

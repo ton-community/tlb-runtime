@@ -561,6 +561,7 @@ export class TLBRuntime<T = ParsedCell> {
         const matchTags = type.constructors.length > 1;
 
         let lastError: Error | undefined;
+        let taggedPayloadFailed = false;
         for (const constructor of constructorsToTry) {
             const tag = constructor.tag;
             const matchedTag =
@@ -568,7 +569,10 @@ export class TLBRuntime<T = ParsedCell> {
                 data.remainingBits >= tag.bitLen &&
                 data.preloadUintBig(tag.bitLen) === BigInt(tag.binary);
             if (matchTags && tag.bitLen && !matchedTag) continue;
+            // All tagged candidates precede the catch-all. Keep their payload error.
+            if (!tag.bitLen && taggedPayloadFailed) break;
             const recordFailure = (error: Error) => {
+                if (matchedTag) taggedPayloadFailed = true;
                 if (matchedTag && error instanceof ConstructorMismatch) error = new TLBDataError(error.message, error);
                 if (!(error instanceof ConstructorMismatch) || !lastError) lastError = error;
             };
@@ -3344,7 +3348,12 @@ export class TLBRuntime<T = ParsedCell> {
                 const result = param.paramExpr ?? constructor.resultParameters?.[i];
                 if (result?.kind === 'TLBVarExpr') {
                     const name = result.x;
-                    if (data[name] !== undefined && data[name] !== n) {
+                    const fieldValue = data[name];
+                    if (
+                        fieldValue !== undefined &&
+                        fieldValue !== n &&
+                        !(typeof fieldValue === 'bigint' && Number.isSafeInteger(n) && fieldValue === BigInt(n))
+                    ) {
                         throw new TLBDataError(`Conflicting parameter ${name}: expected ${n}, got ${data[name]}`);
                     }
                     const bound = variables.get(name);
@@ -4303,19 +4312,39 @@ export class TLBRuntime<T = ParsedCell> {
                     const kind = value?.kind;
                     if (typeof kind === 'string' && maybe?.constructors.some((c) => kind === 'Maybe_' + c.name)) {
                         this.serializeType(maybe, value, builder, args, variables);
+                    } else if (maybe) {
+                        const present = value !== null && value !== undefined;
+                        const matches = maybe.constructors.filter((c) => {
+                            const fields = c.fields.filter((f) => !f.implicit);
+                            if (!present) return fields.length === 0;
+                            const field = fields[0];
+                            return (
+                                fields.length === 1 &&
+                                !!field.name &&
+                                field.fieldType.kind === 'TLBNamedType' &&
+                                field.fieldType.name === c.parameters[0]?.variable.name &&
+                                !field.fieldType.arguments.length
+                            );
+                        });
+                        if (matches.length !== 1)
+                            throw new TLBDataError('Maybe shorthand requires a unique matching constructor');
+                        const selected = matches[0];
+                        const wrapper: Record<string, unknown> = { kind: 'Maybe_' + selected.name };
+                        if (present) wrapper[selected.fields.find((f) => !f.implicit)!.name!] = value;
+                        this.serializeType(maybe, wrapper as T, builder, args, variables);
                     } else {
                         // The legacy compiler also accepts Maybe without constructor declarations.
-                        if (!maybe && kind === 'Maybe_nothing') {
+                        if (kind === 'Maybe_nothing') {
                             builder.storeBit(false);
                             break;
                         }
-                        if (!maybe && kind === 'Maybe_just' && !('value' in value)) {
+                        if (kind === 'Maybe_just' && !('value' in value)) {
                             throw new TLBDataError('Missing value in Maybe_just');
                         }
                         const present = value !== null && value !== undefined;
                         builder.storeBit(present);
                         if (present) {
-                            const inner = !maybe && kind === 'Maybe_just' ? value.value : value;
+                            const inner = kind === 'Maybe_just' ? value.value : value;
                             this.serializeFieldType(args[0], inner, builder, variables);
                         }
                     }
