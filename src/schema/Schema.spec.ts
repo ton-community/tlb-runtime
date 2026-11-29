@@ -1,11 +1,12 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { beginCell } from '@ton/core';
 
+import { runtimeBy } from '../TLBRuntime';
 import { groupCorpusFlat } from '../tesdata';
 import { UnpackedSize, packSize, Schema, unpackSize, PackedSize } from '.';
-import { TLBSchemaError } from '../TLBRuntime';
+import { TLBSchemaError } from '../errors';
 import { unwrap } from '../Result';
 import { TypeInteger } from './Type';
+import { loadData } from '../../testdata';
 
 describe('Schema', () => {
     it('reports a field with a missing type argument instead of skipping its wire position', () => {
@@ -73,6 +74,19 @@ describe('Schema', () => {
 ****************
 0 constant expressions:
 `);
+
+        expect(actual.types).toMatchSnapshot();
+    });
+
+    it.each([
+        ['>', 3, 2],
+        ['>=', 2, 1],
+        ['!=', 1, 2],
+    ] as const)('evaluates the %s constraint against the wire value', (op, valid, invalid) => {
+        const runtime = runtimeBy(`_ n:(## 8) { n ${op} 2 } = Example;`);
+        const read = (n: number) => runtime.decodeCell(beginCell().storeUint(n, 8).endCell(), { rootType: 'Example' });
+        expect(read(valid)).toEqual({ kind: 'Example', n: valid });
+        expect(() => read(invalid)).toThrow(/constraint violation/i);
     });
 
     describe('test data', () => {
@@ -82,9 +96,7 @@ describe('Schema', () => {
             ['block', 1765, 213],
             ['schemes', 1868, 316],
         ])('%s', (name: string, typesNum: number, userTypesNum: number) => {
-            const actual = unwrap(
-                Schema.from(readFileSync(resolve(__dirname, '../../testdata', name + '.tlb'), 'utf8')),
-            );
+            const actual = unwrap(Schema.from(loadData(`${name}.tlb`)));
             // Compare first line (type counts) and verify parsing succeeded
             const firstLine = actual.userDefinedInfo.split('\n')[0];
             expect(firstLine).toContain('types defined');
