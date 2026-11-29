@@ -313,3 +313,22 @@ it('keeps modified hashmap declarations out of native dictionary lowering', () =
     expect(schema).toMatch(/\bhme_empty\$00 /);
     expect(() => runtimeBy(schema).toTolkABI({ rootType: 'Store' })).toThrow(TLBSchemaError);
 });
+
+it.each([false, true])('specializes VarUInteger bounds with standard declarations present: %s', (declared) => {
+    const r = runtimeBy(
+        (declared ? blockSchema : '') + '\n_ {n:#} x:(VarUInteger (n * 8)) = Box n; _ b:(Box 2) = Root;',
+    );
+    const options = { rootType: 'Root', exact: true };
+    const imported = runtimeBy(r.toTolkABI(options));
+    const cell = beginCell().storeCoins(300n).endCell();
+    const data = r.decodeCell(cell, options);
+    expect(imported.decodeCell(cell, options)).toEqual(data);
+    expect(imported.encodeCell(data).equals(cell)).toBe(true);
+});
+
+it('reports overflow during specialization as a schema error', () => {
+    const r = runtimeBy('_ {n:#} x:(bits (n * 1000000000000000)) = Buf n; _ b:(Buf 1000) = Root;');
+    const convert = () => r.toTolkABI({ rootType: 'Root' });
+    expect(convert).toThrow(TLBSchemaError);
+    expect(convert).toThrow(/safe integer range/);
+});

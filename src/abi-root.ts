@@ -78,7 +78,13 @@ export function abiRootTypes(all: ReadonlyMap<string, TLBType>, root: string): R
                         ? bound.left.kind === 'TLBNumberExpr' && bound.right.kind === 'TLBNumberExpr'
                         : bound.value.kind === 'TLBNumberExpr'
                 ) {
-                    return { kind: 'TLBNumberExpr', n: new MathExprEvaluator().evaluate(bound) };
+                    try {
+                        return { kind: 'TLBNumberExpr', n: new MathExprEvaluator().evaluate(bound) };
+                    } catch (error) {
+                        throw new TLBSchemaError(
+                            name + ': ' + (error instanceof Error ? error.message : String(error)),
+                        );
+                    }
                 }
                 return bound;
             }
@@ -87,6 +93,8 @@ export function abiRootTypes(all: ReadonlyMap<string, TLBType>, root: string): R
                     return { ...t, value: substitute(t.value) };
                 if (t.kind === 'TLBHashmapType') return { ...t, key: fold(t.key), value: substitute(t.value) };
                 if (t.kind === 'TLBNumberType' || t.kind === 'TLBBitsType') return { ...t, bits: fold(t.bits) };
+                if (t.kind === 'TLBVarIntegerType')
+                    return { ...t, n: fold(t.n), upperBound: t.upperBound && fold(t.upperBound) };
                 if (t.kind === 'TLBExprMathType') {
                     const expr = fold(t.initialExpr);
                     return expr.kind === 'TLBNumberExpr'
