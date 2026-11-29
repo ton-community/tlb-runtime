@@ -4,7 +4,8 @@ import { resolve } from 'node:path';
 import { expect } from '@jest/globals';
 import { Address, beginCell, Dictionary } from '@ton/core';
 
-import { runtimeBy, TLBRuntime, TolkABI, TLBSchemaError, unwrap } from './index';
+import { blockSchema, runtimeBy, TLBRuntime, TolkABI, TLBSchemaError, unwrap } from './index';
+import { abiToTLB } from './tolk-abi';
 
 const fixture = (): TolkABI =>
     JSON.parse(readFileSync(resolve(__dirname, '../testdata/tolk/Counter.abi.json'), 'utf8'));
@@ -220,4 +221,95 @@ describe('standalone TL-B from the owner-controlled Counter ABI', () => {
         expect(runtime.toTLB()).toBe(source);
         expect(runtimeBy(runtime.toTolkABI()).toTLB()).toBe('_' + tag + ' = Packet;');
     });
+});
+
+it.each(['Foo_variant0', 'Variant0', 'Foo_123', 'Foo_'])('round-trips both union tags alongside %s', (name) => {
+    const abi: TolkABI = {
+        abi_schema_version: '1.0',
+        contract_name: '',
+        unique_types: [
+            { kind: 'uintN', n: 8 },
+            { kind: 'StructRef', struct_name: name },
+            { kind: 'AliasRef', alias_name: 'Foo' },
+            {
+                kind: 'union',
+                variants: [
+                    { variant_ty_idx: 0, prefix_num: 0, prefix_len: 1 },
+                    { variant_ty_idx: 1, prefix_num: 1, prefix_len: 1 },
+                ],
+            },
+        ],
+        declarations: [
+            { kind: 'struct', name, ty_idx: 1, fields: [] },
+            { kind: 'alias', name: 'Foo', ty_idx: 2, target_ty_idx: 3 },
+        ],
+    };
+    const r = runtimeBy(abi);
+    const kinds = [beginCell().storeBit(0).storeUint(42, 8).endCell(), beginCell().storeBit(1).endCell()].map(
+        (cell) => {
+            const data = r.decodeCell(cell, { rootType: 'Foo', exact: true });
+            expect(r.encodeCell(data).equals(cell)).toBe(true);
+            return data.kind;
+        },
+    );
+    expect(new Set(kinds).size).toBe(2);
+});
+
+it.each([
+    [[], 8],
+    [[{ name: 'A', value: '' }], 8],
+    [[{ name: 'A', value: ' 0' }], 8],
+    [
+        [
+            { name: 'A', value: '0' },
+            { name: 'A', value: '1' },
+        ],
+        8,
+    ],
+    [[{ name: 'A', value: '0' }], 257],
+] as const)('rejects invalid enum members %j or unsigned width %i', (members, n) => {
+    const abi = fixture();
+    const decl = abi.declarations.find((d) => d.kind === 'enum')!;
+    decl.members = members;
+    abi.unique_types[decl.encoded_as_ty_idx as number].n = n;
+    expect(() => abiToTLB(abi)).toThrow(TLBSchemaError);
+});
+
+it.each([
+    ['_ {n:#} x:(bits (n * 8)) = Buf n; _ b:(Buf 4) = Root;', beginCell().storeUint(42, 32).endCell()],
+    [
+        '_ {n:#} m:(HashmapE n uint8) = Map n; _ b:(Map 16) = Root;',
+        beginCell()
+            .storeDict(Dictionary.empty(Dictionary.Keys.Uint(16), Dictionary.Values.Uint(8)).set(900, 42))
+            .endCell(),
+    ],
+    [
+        blockSchema + '\n_ m:(HashmapE 16 uint32) = Root;',
+        beginCell()
+            .storeDict(Dictionary.empty(Dictionary.Keys.Uint(16), Dictionary.Values.Uint(32)).set(900, 42))
+            .endCell(),
+    ],
+] as const)('preserves a specialized width or dictionary through ABI conversion %#', (schema, cell) => {
+    const r = runtimeBy(schema);
+    const options = { rootType: 'Root', exact: true };
+    const imported = runtimeBy(r.toTolkABI(options));
+    const original = r.decodeCell(cell, options);
+    expect(r.encodeCell(imported.decodeCell(cell, options)).equals(cell)).toBe(true);
+    expect(imported.encodeCell(original).equals(cell)).toBe(true);
+});
+
+it('retains logical constants on repeated root-scoped ABI export', () => {
+    const r = runtimeBy('_ {n:#} x:(## n) = Box n; _ box:(Box 8) = Root;');
+    const options = { rootType: 'Root', exact: true };
+    const abi = r.toTolkABI(options);
+    const rebuilt = runtimeBy(runtimeBy(abi).toTLB()).toTolkABI(options);
+    expect(rebuilt).toEqual(abi);
+    const cell = beginCell().storeUint(7, 8).endCell();
+    expect(runtimeBy(rebuilt).decodeCell(cell, options)).toEqual(r.decodeCell(cell, options));
+});
+
+it('keeps modified hashmap declarations out of native dictionary lowering', () => {
+    const schema = blockSchema.replace(/\bhme_empty\$0/, 'hme_empty$00') + '\n_ m:(HashmapE 8 uint8) = Store;';
+    expect(schema).toMatch(/\bhme_empty\$00 /);
+    expect(() => runtimeBy(schema).toTolkABI({ rootType: 'Store' })).toThrow(TLBSchemaError);
 });

@@ -1,7 +1,9 @@
 import { TLBSchemaError } from './errors';
+import { MathExprEvaluator } from './MathExprEvaluator';
+import { standard } from './standard-tlb';
 import { unwrap } from './Result';
 import { Schema } from './schema/Schema';
-import type { TLBConstructor, TLBFieldType, TLBType } from './types';
+import type { TLBConstructor, TLBFieldType, TLBMathExpr, TLBType } from './types';
 
 // Match the compiled layout so comments and tag spelling do not affect recognition.
 let standardVarUint: string | undefined;
@@ -13,6 +15,21 @@ function isStandardVarUint(c: TLBConstructor): boolean {
         standardVarUint = layout(schema.getTLBTypes().get('VarUInteger')!.constructors[0]);
     }
     return layout(c) === standardVarUint;
+}
+
+const hashmapTypes = ['HashmapE', 'Hashmap', 'HashmapNode', 'HmLabel', 'Unary', 'Bit'] as const;
+let dictionaryLayouts: string[] | undefined;
+
+function isStandardDictionary(all: ReadonlyMap<string, TLBType>): boolean {
+    const layout = (type?: TLBType) =>
+        JSON.stringify(
+            type?.constructors.map((c) => JSON.stringify([c.tag, c.parameters, c.fields, c.constraints])).sort(),
+        );
+    if (!dictionaryLayouts) {
+        const reference = unwrap(Schema.from(hashmapTypes.map((n) => standard[n]).join(' '))).getTLBTypes();
+        dictionaryLayouts = hashmapTypes.map((name) => layout(reference.get(name)));
+    }
+    return hashmapTypes.every((name, i) => layout(all.get(name)) === dictionaryLayouts![i]);
 }
 
 export function abiRootTypes(all: ReadonlyMap<string, TLBType>, root: string): ReadonlyMap<string, TLBType> {
@@ -46,12 +63,35 @@ export function abiRootTypes(all: ReadonlyMap<string, TLBType>, root: string): R
                     throw new TLBSchemaError(name + ': expected concrete numeric argument for ' + p.variable.name);
                 bindings.set(p.variable.name, arg);
             }
+            function fold(expr: TLBMathExpr): TLBMathExpr {
+                if (expr.kind === 'TLBVarExpr') {
+                    const arg = bindings.get(expr.x);
+                    return arg?.kind === 'TLBNumberType' && arg.bits.kind === 'TLBNumberExpr' ? arg.bits : expr;
+                }
+                if (expr.kind === 'TLBNumberExpr') return expr;
+                const bound =
+                    expr.kind === 'TLBBinaryOp'
+                        ? { ...expr, left: fold(expr.left), right: fold(expr.right) }
+                        : { ...expr, value: fold(expr.value) };
+                if (
+                    bound.kind === 'TLBBinaryOp'
+                        ? bound.left.kind === 'TLBNumberExpr' && bound.right.kind === 'TLBNumberExpr'
+                        : bound.value.kind === 'TLBNumberExpr'
+                ) {
+                    return { kind: 'TLBNumberExpr', n: new MathExprEvaluator().evaluate(bound) };
+                }
+                return bound;
+            }
             function substitute(t: TLBFieldType): TLBFieldType {
-                if (t.kind === 'TLBRefType' || t.kind === 'TLBCellInsideType' || t.kind === 'TLBHashmapType')
+                if (t.kind === 'TLBRefType' || t.kind === 'TLBCellInsideType')
                     return { ...t, value: substitute(t.value) };
-                if (t.kind === 'TLBNumberType' || t.kind === 'TLBBitsType') {
-                    const arg = t.bits.kind === 'TLBVarExpr' && bindings.get(t.bits.x);
-                    return arg && arg.kind === 'TLBNumberType' ? { ...t, bits: arg.bits } : t;
+                if (t.kind === 'TLBHashmapType') return { ...t, key: fold(t.key), value: substitute(t.value) };
+                if (t.kind === 'TLBNumberType' || t.kind === 'TLBBitsType') return { ...t, bits: fold(t.bits) };
+                if (t.kind === 'TLBExprMathType') {
+                    const expr = fold(t.initialExpr);
+                    return expr.kind === 'TLBNumberExpr'
+                        ? { kind: 'TLBNumberType', signed: false, bits: expr }
+                        : { ...t, initialExpr: expr };
                 }
                 if (t.kind !== 'TLBNamedType') return t;
                 return (
@@ -92,6 +132,15 @@ export function abiRootTypes(all: ReadonlyMap<string, TLBType>, root: string): R
                 upperBound: arg.bits,
                 n: { kind: 'TLBNumberExpr', n: Math.log2(arg.bits.n) },
             };
+        if (
+            t.name === 'HashmapE' &&
+            t.arguments.length === 2 &&
+            arg.kind === 'TLBNumberType' &&
+            arg.bits.kind === 'TLBNumberExpr' &&
+            isStandardDictionary(all)
+        ) {
+            return { kind: 'TLBHashmapType', key: arg.bits, value: lower(t.arguments[1]) };
+        }
         visit(t.name, t.arguments);
         return { ...t, arguments: [] };
     }

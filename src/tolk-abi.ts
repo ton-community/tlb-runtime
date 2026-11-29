@@ -252,17 +252,26 @@ export function abiToTLB(abi: TolkABI): string {
         const tags = variants.map((v) => prefix(v, String(name)));
         if (variants.length < 2) fail(name + ': expected union variants');
         checkTags(tags, String(name));
+        const stems = variants.map((v) => {
+            const d = byIndex.get(v.variant_ty_idx as number);
+            if (d?.kind !== 'struct') return undefined;
+            const full = String(d.name);
+            const short = full.startsWith(name + '_') ? full.slice(name.length + 1) : full;
+            const stem = /^[A-Za-z][A-Za-z0-9_]*$/.test(short) ? short : full;
+            return stem[0].toLowerCase() + stem.slice(1);
+        });
         const constructors = new Set<string>();
         return variants.map((v, i) => {
             const variant = byIndex.get(v.variant_ty_idx as number);
+            const base = stems[i] ?? 'variant' + i;
+            let ctor = base;
+            for (let suffix = 1; constructors.has(ctor) || (ctor !== stems[i] && stems.includes(ctor)); suffix++)
+                ctor = base + '_' + suffix;
+            constructors.add(ctor);
             if (variant?.kind !== 'struct')
-                return line('variant' + i, tags[i], 'value:' + fieldType(v.variant_ty_idx, name), name);
+                return line(ctor, tags[i], 'value:' + fieldType(v.variant_ty_idx, name), name);
             const own = prefix(variant.prefix, String(variant.name));
             if (own && own !== tags[i]) fail(name + ': variant prefix mismatch');
-            const stem = String(variant.name).replace(new RegExp('^' + name + '_'), '');
-            const ctor = stem[0].toLowerCase() + stem.slice(1);
-            if (constructors.has(ctor)) fail(name + ': duplicate variant name ' + ctor);
-            constructors.add(ctor);
             return line(ctor, tags[i], fields(variant), name);
         });
     }
@@ -270,10 +279,12 @@ export function abiToTLB(abi: TolkABI): string {
         if (d.kind === 'enum') {
             const encoding = type(d.encoded_as_ty_idx);
             if (encoding.kind !== 'uintN' && encoding.kind !== 'intN') fail(d.name + ': invalid enum encoding');
-            const width = integer(encoding.n, 1, 257, String(d.name));
+            const width = integer(encoding.n, 1, encoding.kind === 'uintN' ? 256 : 257, String(d.name));
             const members = list(d.members, String(d.name));
+            if (!members.length) fail(d.name + ': empty enum');
+            if (new Set(members.map((m) => m.name)).size !== members.length) fail(d.name + ': duplicate enum member');
             const tags = members.map((m) => {
-                if (typeof m.value !== 'string' && !Number.isSafeInteger(m.value))
+                if (typeof m.value === 'string' ? !/^-?\d+$/.test(m.value) : !Number.isSafeInteger(m.value))
                     fail(d.name + ': invalid enum value');
                 const n = BigInt(String(m.value));
                 if ((encoding.kind === 'uintN' ? BigInt.asUintN(width, n) : BigInt.asIntN(width, n)) !== n)
@@ -293,6 +304,39 @@ export function abiToTLB(abi: TolkABI): string {
 }
 
 export function tlbToABI(types: ReadonlyMap<string, TLBType>, lastTypeName?: string): TolkABI {
+    // Restore the logical fields written by abiToTLB without adding stack slots.
+    types = new Map(
+        Array.from(types, ([name, t]) => [
+            name,
+            {
+                ...t,
+                constructors: t.constructors.map((c) => {
+                    const constants = [...(c.abiConstants ?? [])];
+                    const constraints = new Set(c.constraints);
+                    const fields = c.fields.filter((f) => {
+                        if (!f.implicit || !f.name || f.fieldType.kind !== 'TLBNumberType') return true;
+                        for (const expr of constraints) {
+                            if (
+                                expr.kind !== 'TLBBinaryOp' ||
+                                expr.operation !== '=' ||
+                                expr.left.kind !== 'TLBVarExpr' ||
+                                expr.left.x !== f.name ||
+                                expr.right.kind !== 'TLBNumberExpr' ||
+                                !Number.isSafeInteger(expr.right.n) ||
+                                expr.right.n < 0
+                            )
+                                continue;
+                            constants.push({ name: f.name, value: expr.right.n });
+                            constraints.delete(expr);
+                            return false;
+                        }
+                        return true;
+                    });
+                    return { ...c, fields, constraints: [...constraints], abiConstants: constants };
+                }),
+            },
+        ]),
+    );
     const pool: Node[] = [];
     const indices = new Map<string, number>();
     const declarations: Node[] = [];
