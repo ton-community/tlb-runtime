@@ -487,14 +487,17 @@ export class TypeExpr {
                         } else if (typeName === '#<=') {
                             // #<= n: size is ceil(log2(n+1))
                             if (n === 0) {
-                                return Size.fixedSize(2047);
+                                return Size.fixedSize(0);
                             }
                             const bits = 32 - Math.clz32(n);
                             return Size.fixedSize(bits);
+                        } else if (typeName === 'VarUInteger' && this.typeApplied.isBuiltin && n > 0) {
+                            const prefix = Math.ceil(Math.log2(n));
+                            return Size.sizeRange(prefix, Math.min(2047, prefix + (n - 1) * 8));
                         } else if (typeName === '#<') {
                             // #< n: size is ceil(log2(n))
                             if (n <= 1) {
-                                return Size.fixedSize(2047);
+                                return n === 1 ? Size.fixedSize(0) : new Size(Size.Impossible);
                             }
                             const bits = 32 - Math.clz32(n - 1);
                             return Size.fixedSize(bits);

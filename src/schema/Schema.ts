@@ -95,11 +95,17 @@ export class Schema {
                 'HashmapE',
             ]) {
                 if (!declarationMap.has(name) && new RegExp('\\b' + name + '\\b').test(source)) {
-                    schema.defineBuiltinType(
+                    const builtin = schema.defineBuiltinType(
                         name,
                         name === 'HashmapE' ? ['#', 'Type'] : name === 'VarUInteger' ? ['#'] : [],
                         false,
                     );
+                    if (name === 'Bool') builtin.setupSize(1);
+                    if (name === 'Coins' || name === 'Grams') builtin.setupSize(124, 4);
+                    if (name === 'MsgAddressInt') builtin.setupSize(590, 44);
+                    if (name === 'MsgAddressExt') builtin.setupSize(522, 2);
+                    if (name === 'MsgAddress') builtin.setupSize(590, 2);
+                    if (name === 'HashmapE') builtin.size = Size.fixedSize(1).add(new Size(Size.OneRef).clearMin());
                 }
             }
 
@@ -191,6 +197,8 @@ export class Schema {
     }
 
     recalculateSizes(): void {
+        // Start with conservative bounds so the minimum remains sound even at the iteration limit.
+        for (const type of this.userTypes) type.size = Size.anySize();
         // Fixpoint iteration for sizes - recalculate until stable
         let changed = true;
         // Limit iterations to prevent infinite loops (though sizes should be monotonic or stabilize)
@@ -236,6 +244,17 @@ export class Schema {
                 }
             }
             iter++;
+        }
+
+        for (const type of this.userTypes) {
+            for (const ctor of type.constructors) {
+                if (ctor.size.isPossible() && !ctor.size.fitsIntoCell()) {
+                    const name = this.symbols.getName(ctor.constrName) || '_';
+                    throw new TLBSchemaError(
+                        `Constructor ${type.name}::${name} never fits into a cell (size ${ctor.size})`,
+                    );
+                }
+            }
         }
 
         // Recalculate anyBits flags

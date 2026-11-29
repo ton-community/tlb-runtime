@@ -147,3 +147,25 @@ it.each(['_ {n:#} x:(uint n) = Foo (typo + 1); _ f:(Foo 8) = Bar;', '_ x:uint8 =
         expect(() => unwrap(Schema.from(code))).toThrow(/typo|Unknown/);
     },
 );
+
+describe('cell capacity', () => {
+    it.each([
+        'foo a:^uint8 b:^uint8 c:^uint8 d:^uint8 e:^uint8 = Foo;',
+        '_ x:bits1023 y:bits1 = Foo;',
+        '_ x:bits1023 y:Bool = Foo;',
+        '_ x:bits1020 amount:(VarUInteger 16) = Foo;',
+        'good$0 = Foo; bad$1 x:bits1023 = Foo;',
+        '_ x:bits1023 = Inner; _ i:Inner y:bits1 = Foo;',
+        '_ group:^[ x:bits1023 y:bits1 ] = Foo;',
+    ])('rejects an oversized constructor in %s', (schema) => {
+        expect(() => unwrap(Schema.from(schema))).toThrow(/never fits into a cell/);
+    });
+    it.each([
+        '_ a:^uint8 b:^uint8 c:^uint8 d:^uint8 x:bits1023 = Foo;',
+        '_ flag:(## 1) x:flag?bits1023 = Foo;',
+        '_ x:(#<= 0) y:(#< 1) z:bits1023 = Foo;',
+        '_ inner:^[ x:bits1023 ] y:bits1023 = Foo;',
+    ])('accepts a layout that can fit in %s', (schema) => {
+        expect(() => unwrap(Schema.from(schema))).not.toThrow();
+    });
+});
