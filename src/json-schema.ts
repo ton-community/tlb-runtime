@@ -24,6 +24,7 @@ export interface JSONSchemaObject {
     required?: string[];
     definitions?: Record<string, JSONSchemaObject>;
     not?: JSONSchemaObject;
+    anyOf?: JSONSchemaObject[];
     oneOf?: JSONSchemaObject[];
     allOf?: JSONSchemaObject[];
     'x-tlb-type'?: string;
@@ -32,12 +33,16 @@ export interface JSONSchemaObject {
 export function jsonSchema(graph: ResolvedTypeGraph, options: JSONSchemaOptions): JSONSchemaObject {
     const ref = (target: string) => ({ $ref: '#/definitions/' + target });
     function object(fields: ResolvedField[], kind?: string): JSONSchemaObject {
-        const entries = fields.map(({ name, tlbType, type }): [string, JSONSchemaObject] => {
+        const entries = fields.map(({ name, tlbType, type, optional }): [string, JSONSchemaObject] => {
             const schema = field(type);
+            if (name === 'kind' && optional && kind !== undefined)
+                return [name, { anyOf: [schema, { const: kind }], description: tlbType }];
             // Draft-07 ignores siblings of $ref, including description.
             return [name, { ...(schema.$ref ? { allOf: [schema] } : schema), description: tlbType }];
         });
-        const required = fields.filter((f) => !f.optional).map((f) => f.name);
+        const required = fields
+            .filter((f) => !f.optional || (f.name === 'kind' && kind !== undefined))
+            .map((f) => f.name);
         if (kind !== undefined && !fields.some((f) => f.name === 'kind')) {
             entries.unshift(['kind', { const: kind }]);
             required.unshift('kind');
@@ -124,7 +129,9 @@ export function jsonSchema(graph: ResolvedTypeGraph, options: JSONSchemaOptions)
                 ...object(v.fields, v.kind),
                 description: [t.tlbName, v.constructorName + (v.tag ?? '')].join(' — '),
             }));
-            return [name, variants.length === 1 ? variants[0] : { description: t.tlbName, oneOf: variants }];
+            if (variants.length === 1) return [name, variants[0]];
+            const exclusive = t.variants.every((v) => v.kind !== undefined && !v.fields.some((f) => f.name === 'kind'));
+            return [name, { description: t.tlbName, [exclusive ? 'oneOf' : 'anyOf']: variants }];
         }),
     );
     return {

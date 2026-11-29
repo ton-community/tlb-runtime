@@ -297,3 +297,23 @@ it('uses the physical kind field in both generated types', () => {
     expect(r.toTypeScript().match(/\bkind:/g)).toHaveLength(1);
     expect(r.toTypeScript()).toContain('kind: number;');
 });
+
+it('requires kind for both states of a conditional physical field', () => {
+    const r = runtimeBy('foo#_ f:uint1 kind:f?uint32 = Foo;');
+    const validate = new Ajv().compile(r.toJSONSchema());
+    for (const cell of [beginCell().storeBit(0).endCell(), beginCell().storeBit(1).storeUint(7, 32).endCell()])
+        expect(validate(r.decodeCell(cell))).toBe(true);
+    expect(validate({ f: 0 })).toBe(false);
+    expect(validate({ f: 0, kind: 'Other' })).toBe(false);
+    expect(r.toTypeScript()).toContain('kind: number | "Foo";');
+});
+
+it('accepts overlapping decoded shapes when both constructors overwrite kind', () => {
+    const r = runtimeBy('a$0 kind:uint8 x:uint8 = Foo; b$1 kind:uint8 x:uint8 = Foo;');
+    const validate = new Ajv().compile(r.toJSONSchema());
+    for (const tag of [0, 1]) {
+        const data = r.decodeCell(beginCell().storeBit(tag).storeUint(7, 8).storeUint(1, 8).endCell());
+        expect(validate(data)).toBe(true);
+    }
+    expect(validate({ kind: 7 })).toBe(false);
+});

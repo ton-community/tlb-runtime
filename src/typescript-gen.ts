@@ -15,8 +15,10 @@ export function typescript(graph: ResolvedTypeGraph, options: TypeScriptOptions)
     function comment(text: string): string {
         return options.includeComments === false ? '' : '/** ' + text.replace(/\*\//g, '* /') + ' */\n';
     }
-    function property(f: ResolvedField): string {
+    function property(f: ResolvedField, kind?: string): string {
         const name = /^[a-zA-Z_$][\w$]*$/.test(f.name) ? f.name : JSON.stringify(f.name);
+        if (f.name === 'kind' && f.optional && kind !== undefined)
+            return comment(f.tlbType) + 'kind: ' + field(f.type) + ' | ' + JSON.stringify(kind) + ';';
         return comment(f.tlbType) + name + (f.optional ? '?' : '') + ': ' + field(f.type) + ';';
     }
     function field(t: ResolvedFieldType): string {
@@ -59,7 +61,7 @@ export function typescript(graph: ResolvedTypeGraph, options: TypeScriptOptions)
             case 'tuple':
                 return 'Array<' + core('TupleItem') + '>';
             case 'object':
-                return '{\n' + indent(t.fields.map(property).join('\n')) + '\n}';
+                return '{\n' + indent(t.fields.map((f) => property(f)).join('\n')) + '\n}';
         }
     }
     function indent(s: string): string {
@@ -70,7 +72,7 @@ export function typescript(graph: ResolvedTypeGraph, options: TypeScriptOptions)
     }
     const blocks = [...graph.types.values()].map((t) => {
         const variants = t.variants.map((v) => {
-            const fields = v.fields.map(property);
+            const fields = v.fields.map((f) => property(f, v.kind));
             if (v.kind !== undefined && !v.fields.some((f) => f.name === 'kind'))
                 fields.unshift(comment(v.declaration) + 'kind: ' + JSON.stringify(v.kind) + ';');
             return '{\n' + indent(fields.join('\n')) + '\n}';
