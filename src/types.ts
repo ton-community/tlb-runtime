@@ -191,6 +191,7 @@ export interface TLBParameter {
 
 // Constructor definition
 export interface TLBConstructor {
+    abiConstants?: { name: string; value: number }[];
     name: string;
     tag: TLBConstructorTag;
     fields: TLBField[];

@@ -22,6 +22,29 @@ Pass a single-root BoC as a `Uint8Array` or Node.js `Buffer` directly to `decode
 
 With `autoText` enabled (the default), `bits` fields with a whole number of bytes decode as strings when their bytes form valid UTF-8 text. Tabs and line breaks are allowed. Invalid UTF-8 and other control characters keep the value as a `BitString`, preserving the original bytes for encoding.
 
+### Tolk ABI
+
+Tolk emits an ABI next to the Fift output when you compile a contract with `tolk -o Counter.fif Counter.tolk`. Pass the parsed ABI object or its JSON text to `runtimeBy`. Use the same cell codec for both schema formats. [Contract declaration and ABI](https://docs.ton.org/tolk/features/contract-abi)
+
+```typescript
+const fromABI = runtimeBy(counterABI);
+const storage = fromABI.decodeCell(cell, { rootType: 'Storage', exact: true });
+const restored = fromABI.encodeCell(storage);
+
+const tlb = fromABI.toTLB();
+const abi = runtimeBy('_ count:uint32 = Storage;').toTolkABI();
+```
+
+`toTLB()` returns the original TL-B text or the cell declarations derived from ABI. `toTolkABI()` returns an independent copy of the original ABI, including getters, events and compiler metadata. For a TL-B input it builds an ABI 1.0 type table with empty contract sections. Keep the original ABI when those sections matter.
+
+ABI-derived TL-B includes the standard declarations used by its fields and their dependencies so it can be compiled with `tlbc`. Constructor tags use hexadecimal when their width is a multiple of four, binary for other widths and `#_` for the empty tag. Leading zeros preserve the declared bit width.
+
+Use `runtime.toTolkABI({ rootType: 'Example' })` to export the selected type and all constructors reachable from it. The exporter substitutes concrete type arguments in fields and recursive references and recognizes standard VarUInteger 16 and 32 layouts. A field whose bit width depends on decoded data reports its path and expression. A fixed numeric argument such as `A 8` becomes a concrete field width. The optional declaration property `tlb_implicit_constants` records the name and value of each implicit numeric field so this runtime can reconstruct its decoded object. These constants occupy no cell bits or stack slots. A specialized Maybe retains its declared constructor tags. Fields controlled by an earlier flag report the field path and presence condition. The no-argument method exports the complete schema.
+
+The adapter supports concrete structs, compiler-resolved generic instantiations, aliases, enums, tagged unions, nullable fields, fixed integers and bits, unsigned varuint16/32, booleans, coins, addresses, strings, cells, typed references and maps with unsigned integer keys. Union tags come from the ABI prefix table. Cell layouts use the declared field type even when a client type override is present. A generated ABI describes cell layouts; its stack type IDs belong to that generated document.
+
+Unsupported layouts raise `TLBSchemaError`. These include executable custom serializers, uninstantiated generic layouts and TL-B constructors with dependent widths or constraints. Use the original schema to process these layouts.
+
 ### Simple
 
 ```typescript

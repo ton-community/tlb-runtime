@@ -1,19 +1,19 @@
+import { standard } from './standard-tlb';
+
 // language=tlb
 export const blockSchema = `// https://github.com/ton-blockchain/ton/raw/774371bdc9f6107fd05106c1fd559e8903e0513d/crypto/block/block.tlb
 unit$_ = Unit;
 true$_ = True;
 // EMPTY False;
-bool_false$0 = Bool;
-bool_true$1 = Bool;
+${standard.Bool}
 bool_false$0 = BoolFalse;
 bool_true$1 = BoolTrue;
-nothing$0 {X:Type} = Maybe X;
-just$1 {X:Type} value:X = Maybe X;
+${standard.Maybe}
 left$0 {X:Type} {Y:Type} value:X = Either X Y;
 right$1 {X:Type} {Y:Type} value:Y = Either X Y;
 pair$_ {X:Type} {Y:Type} first:X second:Y = Both X Y;
 
-bit$_ (## 1) = Bit;
+${standard.Bit}
 /*
  *
  *   FROM hashmap.tlb
@@ -21,22 +21,15 @@ bit$_ (## 1) = Bit;
  */
 // ordinary Hashmap / HashmapE, with fixed length keys
 //
-hm_edge#_ {n:#} {X:Type} {l:#} {m:#} label:(HmLabel ~l n) 
-          {n = (~m) + l} node:(HashmapNode m X) = Hashmap n X;
+${standard.Hashmap}
 
-hmn_leaf#_ {X:Type} value:X = HashmapNode 0 X;
-hmn_fork#_ {n:#} {X:Type} left:^(Hashmap n X) 
-           right:^(Hashmap n X) = HashmapNode (n + 1) X;
+${standard.HashmapNode}
 
-hml_short$0 {m:#} {n:#} len:(Unary ~n) {n <= m} s:(n * Bit) = HmLabel ~n m;
-hml_long$10 {m:#} n:(#<= m) s:(n * Bit) = HmLabel ~n m;
-hml_same$11 {m:#} v:Bit n:(#<= m) = HmLabel ~n m;
+${standard.HmLabel}
 
-unary_zero$0 = Unary ~0;
-unary_succ$1 {n:#} x:(Unary ~n) = Unary ~(n + 1);
+${standard.Unary}
 
-hme_empty$0 {n:#} {X:Type} = HashmapE n X;
-hme_root$1 {n:#} {X:Type} root:^(Hashmap n X) = HashmapE n X;
+${standard.HashmapE}
 
 // true#_ = True;
 _ {n:#} _:(Hashmap n True) = BitstringSet n;
@@ -99,25 +92,17 @@ phme_root$1 {n:#} {X:Type} root:^(PfxHashmap n X)
 //
 // TON BLOCK LAYOUT
 //
-addr_none$00 = MsgAddressExt;
-addr_extern$01 len:(## 9) external_address:(bits len) 
-             = MsgAddressExt;
-anycast_info$_ depth:(#<= 30) { depth >= 1 }
-   rewrite_pfx:(bits depth) = Anycast;
-addr_std$10 anycast:(Maybe Anycast) 
-   workchain_id:int8 address:bits256  = MsgAddressInt;
-addr_var$11 anycast:(Maybe Anycast) addr_len:(## 9) 
-   workchain_id:int32 address:(bits addr_len) = MsgAddressInt;
-_ _:MsgAddressInt = MsgAddress;
-_ _:MsgAddressExt = MsgAddress;
+${standard.MsgAddressExt}
+${standard.Anycast}
+${standard.MsgAddressInt}
+${standard.MsgAddress}
 //
-var_uint$_ {n:#} len:(#< n) value:(uint (len * 8))
-         = VarUInteger n;
+${standard.VarUInteger}
 var_int$_ {n:#} len:(#< n) value:(int (len * 8)) 
         = VarInteger n;
-nanograms$_ amount:(VarUInteger 16) = Grams;
+${standard.Grams}
 
-_ grams:Grams = Coins;
+${standard.Coins}
 
 //
 extra_currencies$_ dict:(HashmapE 32 (VarUInteger 32)) 
