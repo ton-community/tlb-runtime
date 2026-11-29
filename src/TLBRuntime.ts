@@ -15,6 +15,7 @@ import {
 
 import { compileLegacySchema, legacyFieldName } from './legacySchema';
 import { Schema } from './schema';
+import { readSnakeString, writeSnakeString } from './snake-string';
 import { type CellInput, decodeBits, stringToBits, toCell } from './common';
 import { MathExprEvaluator, safeExpressionNumber, UnboundVariableError } from './MathExprEvaluator';
 import { Result, unwrap } from './Result';
@@ -228,6 +229,8 @@ class TrailingRootDataError extends TLBDataError {}
 
 export interface TLBRuntimeConfig {
     autoText: boolean;
+    /** Maximum cells per SnakeString, including its first cell. Unlimited by default. */
+    maxSnakeDepth?: number;
     /** Maximum active named types when decoding, including inline wrappers. Defaults to 4096. */
     maxDecodeDepth?: number;
 }
@@ -249,6 +252,11 @@ export class TLBRuntime<T = ParsedCell> {
             return { types: schema.getTLBTypes(), lastTypeName: schema.lastTypeName };
         },
     ) {
+        if (
+            config.maxSnakeDepth !== undefined &&
+            (!Number.isSafeInteger(config.maxSnakeDepth) || config.maxSnakeDepth < 1)
+        )
+            throw new TLBSchemaError('maxSnakeDepth must be a positive safe integer');
         if (
             config.maxDecodeDepth !== undefined &&
             (!Number.isSafeInteger(config.maxDecodeDepth) || config.maxDecodeDepth < 1)
@@ -2743,6 +2751,10 @@ export class TLBRuntime<T = ParsedCell> {
                     return readAddress(slice, fieldType.name);
                 }
 
+                if (fieldType.name === 'SnakeString') {
+                    if (this.config.maxSnakeDepth === undefined) return slice.loadStringTail();
+                    return readSnakeString(slice, this.config.maxSnakeDepth);
+                }
                 if (fieldType.name === 'Any') {
                     return loadRemainingCell(slice);
                 }
@@ -4296,6 +4308,12 @@ export class TLBRuntime<T = ParsedCell> {
             }
 
             case 'TLBNamedType': {
+                if (fieldType.name === 'SnakeString') {
+                    if (typeof value !== 'string') throw new TLBDataError('SnakeString requires a string');
+                    if (this.config.maxSnakeDepth === undefined) builder.storeStringTail(value);
+                    else writeSnakeString(value, builder, this.config.maxSnakeDepth);
+                    break;
+                }
                 if (fieldType.name === 'Any') {
                     builder.storeSlice(value.beginParse());
                     break;
