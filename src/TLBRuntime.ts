@@ -571,31 +571,16 @@ export class TLBRuntime<T = ParsedCell> {
             if (matchTags && tag.bitLen && !matchedTag) continue;
             // All tagged candidates precede the catch-all. Keep their payload error.
             if (!tag.bitLen && taggedPayloadFailed) break;
+            const prev = data.clone();
             const recordFailure = (error: Error) => {
-                if (matchedTag) taggedPayloadFailed = true;
-                if (matchedTag && error instanceof ConstructorMismatch) error = new TLBDataError(error.message, error);
+                // The constructor consumes its tag only after checking its result arguments.
+                if (matchedTag && prev.remainingBits < data.remainingBits) {
+                    taggedPayloadFailed = true;
+                    if (error instanceof ConstructorMismatch) error = new TLBDataError(error.message, error);
+                }
                 if (!(error instanceof ConstructorMismatch) || !lastError) lastError = error;
             };
             try {
-                const ineligible = constructor.parameters.some((param, i) => {
-                    if (param.paramExpr?.kind !== 'TLBNumberExpr' || param.variable.negated) return false;
-                    const arg = args[i];
-                    const expr =
-                        arg?.kind === 'TLBExprMathType'
-                            ? arg.initialExpr
-                            : arg?.kind === 'TLBNumberType'
-                              ? arg.bits
-                              : undefined;
-                    return (
-                        expr !== undefined &&
-                        new MathExprEvaluator(initialVariables).evaluate(expr) !== param.paramExpr.n
-                    );
-                });
-                if (ineligible) {
-                    lastError ??= new ConstructorMismatch(`Result parameter mismatch for ${type.name}`);
-                    continue;
-                }
-                const prev = data.clone();
                 const result = yield* this.deserializeConstructor(
                     type,
                     constructor,
@@ -658,8 +643,7 @@ export class TLBRuntime<T = ParsedCell> {
                     error: new ConstructorMismatch(`Not enough bits to read tag for ${kind}`),
                 };
             }
-            // Read tag bits from slice (consume them now since we're committed to this constructor)
-            const tagValue = slice.loadUintBig(len);
+            const tagValue = slice.preloadUintBig(len);
             const expectedTagValue = BigInt(tagBinary);
             if (tagValue !== expectedTagValue) {
                 return {
@@ -784,6 +768,7 @@ export class TLBRuntime<T = ParsedCell> {
             }
         }
         this.bindResultArguments(resultArguments, variables, type.name, false);
+        if (tagBitLen) slice.skip(tagBitLen);
         for (const [name, value] of variables) {
             if (typeof value === 'number') childContext.setNat(name, value);
         }
@@ -4781,6 +4766,7 @@ export class TLBRuntime<T = ParsedCell> {
         const sideWithoutUnknown = leftUnknown ? expr.right : expr.left;
 
         let solvedValue: number | null;
+        let impossibleProduct = false;
         try {
             const targetValue = evaluator.evaluate(sideWithoutUnknown);
             // Simple solver for common TL-B equations: n = expr, expr = n, n + k = m, etc.
@@ -4800,7 +4786,10 @@ export class TLBRuntime<T = ParsedCell> {
                     if (e.operation === '*') {
                         const unknownOnLeft = findUnknown(e.left) !== null;
                         const factor = evaluator.evaluate(unknownOnLeft ? e.right : e.left);
-                        if (factor === 0 || target % factor !== 0) return null;
+                        if (factor === 0 || target % factor !== 0) {
+                            impossibleProduct = target !== 0;
+                            return null;
+                        }
                         return solve(unknownOnLeft ? e.left : e.right, target / factor);
                     }
                     if (e.operation === '-') {
@@ -4820,6 +4809,7 @@ export class TLBRuntime<T = ParsedCell> {
         } catch {
             return null;
         }
+        if (impossibleProduct) throw new ConstructorMismatch(`No integral solution for ${unknownName}`);
         if (solvedValue === null) return null;
         if (!Number.isSafeInteger(solvedValue) || solvedValue < 0 || solvedValue > 0xffffffff)
             throw new ConstructorMismatch(`Invalid natural parameter ${unknownName}: ${solvedValue}`);

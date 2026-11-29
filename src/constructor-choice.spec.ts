@@ -53,3 +53,29 @@ it('checks the vector length before treating the empty tag as a match', () => {
     expect(data).toMatchObject({ v: { head: 10, tail: { head: 20, tail: { kind: 'Vec_empty' } } } });
     expect(r.encodeCell(data).equals(cell)).toBe(true);
 });
+
+it.each([
+    ['a$1 {n:#} x:uint8 = Choice (2 * n);', 0x80],
+    ['a$0 x:uint8 = Choice (1 + 1);', 5],
+] as const)('skips the ineligible tagged result %s', (tagged, x) => {
+    const r = runtimeBy(tagged + ' b$_ x:uint8 = Choice 1; _ c:(Choice 1) = Box;');
+    const cell = beginCell().storeUint(x, 8).endCell();
+    const data = r.decodeCell(cell, { rootType: 'Box' });
+    expect(data).toMatchObject({ c: { kind: 'Choice_b', x } });
+    expect(r.encodeCell(data).equals(cell)).toBe(true);
+});
+
+it.each([0x80, 0])('leaves the trailing byte %i intact after an empty vector', (tail) => {
+    const r = runtimeBy(
+        'empty$_ {X:Type} = Vec 0 X; cons$1 {n:#} {X:Type} head:X tail:(Vec n X) = Vec (n + 1) X; _ v:(Vec 0 uint8) tail:uint8 = Box;',
+    );
+    const cell = beginCell().storeUint(tail, 8).endCell();
+    const data = r.decodeCell(cell, { rootType: 'Box' });
+    expect(data).toMatchObject({ v: { kind: 'Vec_empty' }, tail });
+    expect(r.encodeCell(data).equals(cell)).toBe(true);
+});
+
+it('preserves a truncated payload error when the compound result is eligible', () => {
+    const r = runtimeBy('a$1 {n:#} x:uint8 = Choice (2 * n); b$_ x:uint8 = Choice 2; _ c:(Choice 2) = Box;');
+    expect(() => r.decodeCell(beginCell().storeUint(0x80, 8).endCell(), { rootType: 'Box' })).toThrow(/out of bounds/);
+});
