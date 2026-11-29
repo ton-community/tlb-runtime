@@ -1544,6 +1544,10 @@ export class Schema {
                     const paramExpr = constructor.params[i];
                     const vars = new Set<string>();
                     const collect = (expr: TypeExpr) => {
+                        if (expr.tp === TypeExprType.Type && !expr.typeApplied)
+                            throw new TLBSchemaError(
+                                'Unknown result argument ' + this.symbols.getName(expr.value) + ' in ' + type.name,
+                            );
                         if (expr.tp === TypeExprType.Param) {
                             const name = paramNameMap.get(expr.value);
                             if (name) vars.add(name);
@@ -1564,12 +1568,10 @@ export class Schema {
                         },
                     };
 
-                    try {
+                    if (paramExpr.isNumericArgument) {
                         const mathExpr = this.typeExprToTLBMathExpr(paramExpr, paramNameMap);
                         param.variable.deriveExpr = mathExpr;
                         param.paramExpr = mathExpr;
-                    } catch {
-                        // Ignore if conversion fails
                     }
 
                     if (constVal !== undefined) {

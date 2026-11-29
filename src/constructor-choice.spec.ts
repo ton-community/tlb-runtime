@@ -43,3 +43,13 @@ it('uses the catch-all only when the transfer tag does not match', () => {
         expect(() => runtime.decodeCell(truncated, { rootType })).toThrow(/out of bounds/);
     }
 });
+
+it('checks the vector length before treating the empty tag as a match', () => {
+    const r = runtimeBy(
+        'empty$0 {X:Type} = Vec 0 X; cons$_ {n:#} {X:Type} head:X tail:(Vec n X) = Vec (n + 1) X; _ v:(Vec 2 uint8) = Box;',
+    );
+    const cell = beginCell().storeUint(10, 8).storeUint(20, 8).storeBit(0).endCell();
+    const data = r.decodeCell(cell, { rootType: 'Box' });
+    expect(data).toMatchObject({ v: { head: 10, tail: { head: 20, tail: { kind: 'Vec_empty' } } } });
+    expect(r.encodeCell(data).equals(cell)).toBe(true);
+});

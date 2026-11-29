@@ -7,6 +7,8 @@ export function safeExpressionNumber(result: bigint | number): number {
     return value;
 }
 
+export class UnboundVariableError extends Error {}
+
 export class MathExprEvaluator {
     private variables: ReadonlyMap<string, number | bigint>;
 
@@ -41,7 +43,7 @@ export class MathExprEvaluator {
         if (expr.kind === 'TLBVarExpr') {
             const value = this.variables.get(expr.x);
             if (value === undefined) {
-                throw new Error(`Variable ${expr.x} is not defined`);
+                throw new UnboundVariableError(`Variable ${expr.x} is not defined`);
             }
             return BigInt(value);
         }

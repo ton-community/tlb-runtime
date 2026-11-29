@@ -140,3 +140,10 @@ it.each([
 ])('rejects incompatible numeric and type operands in %s', (schema) => {
     expect(() => unwrap(Schema.from(schema))).toThrow(TLBSchemaError);
 });
+
+it.each(['_ {n:#} x:(uint n) = Foo (typo + 1); _ f:(Foo 8) = Bar;', '_ x:uint8 = Foo Unknown;'])(
+    'rejects unknown result arguments in %s',
+    (code) => {
+        expect(() => unwrap(Schema.from(code))).toThrow(/typo|Unknown/);
+    },
+);

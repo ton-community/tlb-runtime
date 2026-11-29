@@ -155,3 +155,19 @@ it('round-trips a bigint field bound to a numeric result argument', () => {
     expect(runtime.encodeCell(data).equals(wire)).toBe(true);
     expect(() => runtime.encodeCell({ kind: 'Box', i: { kind: 'Item', x: 6n } })).toThrow('Conflicting parameter x');
 });
+
+it.each([
+    ['{ ~y + 10 = x }', 3],
+    ['{ 2 * y = x }', 5],
+] as const)('falls back when %s has no natural solution', (constraint, n) => {
+    const r = runtimeBy('_ x:(## 8) = Small; _ x:(## 8) { y:# } ' + constraint + ' = Large;');
+    expect(r.decodeCell(byte(n))).toEqual({ kind: 'Small', x: n });
+    expect(() => r.decodeCell(byte(n), { rootType: 'Large' })).toThrow(TLBDataError);
+});
+
+it('falls back when a nested compound result cannot be inferred', () => {
+    const r = runtimeBy('_ x:(## 8) = Small; _ {y:#} x:(## 8) = Double (2 * y); _ v:(Double 5) = Box;');
+    expect(() => r.decodeCell(byte(5), { rootType: 'Box' })).toThrow(TLBDataError);
+    // Double is itself eligible without an expected result argument.
+    expect(r.decodeCell(byte(5))).toMatchObject({ kind: 'Double', x: 5 });
+});

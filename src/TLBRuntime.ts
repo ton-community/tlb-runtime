@@ -16,7 +16,7 @@ import {
 import { compileLegacySchema, legacyFieldName } from './legacySchema';
 import { Schema } from './schema';
 import { decodeBits, stringToBits, toCell } from './common';
-import { MathExprEvaluator, safeExpressionNumber } from './MathExprEvaluator';
+import { MathExprEvaluator, safeExpressionNumber, UnboundVariableError } from './MathExprEvaluator';
 import { Result, unwrap } from './Result';
 import { TLBRuntimeError, TLBSchemaError, TLBDataError, UnknownKindError } from './errors';
 import {
@@ -577,6 +577,24 @@ export class TLBRuntime<T = ParsedCell> {
                 if (!(error instanceof ConstructorMismatch) || !lastError) lastError = error;
             };
             try {
+                const ineligible = constructor.parameters.some((param, i) => {
+                    if (param.paramExpr?.kind !== 'TLBNumberExpr' || param.variable.negated) return false;
+                    const arg = args[i];
+                    const expr =
+                        arg?.kind === 'TLBExprMathType'
+                            ? arg.initialExpr
+                            : arg?.kind === 'TLBNumberType'
+                              ? arg.bits
+                              : undefined;
+                    return (
+                        expr !== undefined &&
+                        new MathExprEvaluator(initialVariables).evaluate(expr) !== param.paramExpr.n
+                    );
+                });
+                if (ineligible) {
+                    lastError ??= new ConstructorMismatch(`Result parameter mismatch for ${type.name}`);
+                    continue;
+                }
                 const prev = data.clone();
                 const result = yield* this.deserializeConstructor(
                     type,
@@ -628,16 +646,6 @@ export class TLBRuntime<T = ParsedCell> {
         context?: ParameterContext,
     ): DecodeFrame<T> {
         const kind = type.constructors.length > 1 ? `${type.name}_${constructor.name}` : type.name;
-
-        for (const [i, param] of constructor.parameters.entries()) {
-            const arg = args[i];
-            if (!arg || param.paramExpr?.kind !== 'TLBNumberExpr' || param.variable.negated) continue;
-            const expr =
-                arg.kind === 'TLBExprMathType' ? arg.initialExpr : arg.kind === 'TLBNumberType' ? arg.bits : undefined;
-            if (expr && new MathExprEvaluator(initialVariables ?? new Map()).evaluate(expr) !== param.paramExpr.n) {
-                return { success: false, error: new ConstructorMismatch(`Result parameter mismatch for ${kind}`) };
-            }
-        }
 
         const { bitLen: tagBitLen, binary: tagBinary } = constructor.tag;
 
@@ -2091,10 +2099,10 @@ export class TLBRuntime<T = ParsedCell> {
                     };
                 }
             } catch (error) {
-                // If evaluation fails, treat as constraint violation
+                const ErrorType = error instanceof UnboundVariableError ? ConstructorMismatch : TLBDataError;
                 return {
                     success: false,
-                    error: new TLBDataError(
+                    error: new ErrorType(
                         `Failed to evaluate constraint for type ${kind}: ${error instanceof Error ? error.message : String(error)}`,
                     ),
                 };
@@ -4310,7 +4318,10 @@ export class TLBRuntime<T = ParsedCell> {
 
                     const maybe = this.typeMap.get('Maybe');
                     const kind = value?.kind;
-                    if (typeof kind === 'string' && maybe?.constructors.some((c) => kind === 'Maybe_' + c.name)) {
+                    if (
+                        (maybe?.constructors.length === 1 && kind === 'Maybe') ||
+                        (typeof kind === 'string' && maybe?.constructors.some((c) => kind === 'Maybe_' + c.name))
+                    ) {
                         this.serializeType(maybe, value, builder, args, variables);
                     } else if (maybe) {
                         const present = value !== null && value !== undefined;
@@ -4715,7 +4726,7 @@ export class TLBRuntime<T = ParsedCell> {
                 (name) => variables.get(name) === undefined,
             );
             if (unknown && !final) continue;
-            if (unknown) throw new TLBDataError(`Cannot infer parameter ${unknown} for ${typeName}`);
+            if (unknown) throw new ConstructorMismatch(`Cannot infer parameter ${unknown} for ${typeName}`);
             const actual = evaluator.evaluate(expression);
             if (actual !== expected) {
                 throw new ConstructorMismatch(
@@ -4811,7 +4822,7 @@ export class TLBRuntime<T = ParsedCell> {
         }
         if (solvedValue === null) return null;
         if (!Number.isSafeInteger(solvedValue) || solvedValue < 0 || solvedValue > 0xffffffff)
-            throw new TLBDataError(`Invalid natural parameter ${unknownName}: ${solvedValue}`);
+            throw new ConstructorMismatch(`Invalid natural parameter ${unknownName}: ${solvedValue}`);
         return { name: unknownName, value: solvedValue };
     }
 
