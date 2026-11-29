@@ -24,3 +24,10 @@ it('applies the same inclusive limit to referenced strings, including empty cell
     expect(() => limited.encodeCell({ kind: 'S', s: 'x'.repeat(128) })).toThrow('exceeds 1 cells');
     expect(() => runtimeBy('_ = S;', { maxSnakeDepth: 0 })).toThrow(TLBSchemaError);
 });
+
+it('reads and writes ten thousand cells with the default unlimited depth', () => {
+    const runtime = runtimeBy('_ text:SnakeString = Message;');
+    const text = 'x'.repeat(127 * 10000);
+    const wire = runtime.encodeCell({ kind: 'Message', text });
+    expect(runtime.decodeCell(wire, { rootType: 'Message' }).text).toBe(text);
+});

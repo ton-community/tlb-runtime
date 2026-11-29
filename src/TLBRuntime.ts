@@ -2779,8 +2779,7 @@ export class TLBRuntime<T = ParsedCell> {
                 }
 
                 if (fieldType.name === 'SnakeString') {
-                    if (this.config.maxSnakeDepth === undefined) return slice.loadStringTail();
-                    return readSnakeString(slice, this.config.maxSnakeDepth);
+                    return readSnakeString(slice, this.config.maxSnakeDepth ?? Infinity);
                 }
                 if (fieldType.name === 'Any') {
                     return loadRemainingCell(slice);
@@ -4337,8 +4336,7 @@ export class TLBRuntime<T = ParsedCell> {
             case 'TLBNamedType': {
                 if (fieldType.name === 'SnakeString') {
                     if (typeof value !== 'string') throw new TLBDataError('SnakeString requires a string');
-                    if (this.config.maxSnakeDepth === undefined) builder.storeStringTail(value);
-                    else writeSnakeString(value, builder, this.config.maxSnakeDepth);
+                    writeSnakeString(value, builder, this.config.maxSnakeDepth ?? Infinity);
                     break;
                 }
                 if (fieldType.name === 'Any') {
