@@ -38,7 +38,7 @@ export function jsonSchema(graph: ResolvedTypeGraph, options: JSONSchemaOptions)
             return [name, { ...(schema.$ref ? { allOf: [schema] } : schema), description: tlbType }];
         });
         const required = fields.filter((f) => !f.optional).map((f) => f.name);
-        if (kind !== undefined) {
+        if (kind !== undefined && !fields.some((f) => f.name === 'kind')) {
             entries.unshift(['kind', { const: kind }]);
             required.unshift('kind');
         }

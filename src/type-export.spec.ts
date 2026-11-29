@@ -289,3 +289,11 @@ it('exports anonymous group records without a discriminator', () => {
     expect(new Ajv().validate(runtime.toJSONSchema(), data)).toBe(true);
     expect(runtime.toTypeScript()).not.toMatch(/kind: "TYPE_\d+"/);
 });
+
+it('uses the physical kind field in both generated types', () => {
+    const r = runtimeBy('foo#_ kind:uint32 x:uint8 = Foo;');
+    const data = r.decodeCell(beginCell().storeUint(7, 32).storeUint(3, 8).endCell());
+    expect(new Ajv().compile(r.toJSONSchema())(data)).toBe(true);
+    expect(r.toTypeScript().match(/\bkind:/g)).toHaveLength(1);
+    expect(r.toTypeScript()).toContain('kind: number;');
+});
