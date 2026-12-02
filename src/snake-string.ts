@@ -6,13 +6,21 @@ function checkDepth(depth: number, limit: number) {
     if (depth > limit) throw new TLBDataError(`SnakeString exceeds ${limit} cells`);
 }
 
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
 export function readSnakeString(slice: Slice, limit: number): string {
     const chunks: Buffer[] = [];
     for (;;) {
         checkDepth(chunks.length + 1, limit);
         if (slice.remainingBits % 8 || slice.remainingRefs > 1) throw new TLBDataError('Invalid SnakeString cell');
         chunks.push(slice.loadBuffer(slice.remainingBits / 8));
-        if (!slice.remainingRefs) return Buffer.concat(chunks).toString('utf8');
+        if (!slice.remainingRefs) {
+            try {
+                return utf8.decode(Buffer.concat(chunks));
+            } catch (error) {
+                throw new TLBDataError('Invalid UTF-8 in SnakeString', error);
+            }
+        }
         slice = slice.loadRef().beginParse();
     }
 }

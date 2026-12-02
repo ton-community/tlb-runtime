@@ -31,3 +31,16 @@ it('reads and writes ten thousand cells with the default unlimited depth', () =>
     const wire = runtime.encodeCell({ kind: 'Message', text });
     expect(runtime.decodeCell(wire, { rootType: 'Message' }).text).toBe(text);
 });
+
+it.each(['SnakeString', '^SnakeString'])('rejects malformed UTF-8 in %s and preserves a valid BOM', (type) => {
+    const r = runtimeBy('_ text:' + type + ' = Message;');
+    const wire = (bytes: Buffer) => {
+        const tail = beginCell().storeBuffer(bytes).endCell();
+        return type.startsWith('^') ? beginCell().storeRef(tail).endCell() : tail;
+    };
+    expect(() => r.decodeCell(wire(Buffer.from([0xff, 0xfe, 65])), { rootType: 'Message' })).toThrow(TLBDataError);
+    const original = wire(Buffer.from('\uFEFFa'));
+    const data = r.decodeCell(original);
+    expect(data.text).toBe('\uFEFFa');
+    expect(r.encodeCell(data).equals(original)).toBe(true);
+});
