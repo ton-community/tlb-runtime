@@ -509,6 +509,6 @@ export function tlbToABI(types: ReadonlyMap<string, TLBType>, lastTypeName?: str
         struct_instantiations: [],
         alias_instantiations: [],
         compiler_name: 'tlb-runtime',
-        compiler_version: '1.0.0-alpha.9',
+        compiler_version: '1.0.0-alpha.6',
     };
 }
