@@ -118,3 +118,28 @@ it('keeps trailing data behind a matched tag out of the tagless catch-all', () =
     const wire = beginCell().storeUint(0xab0102, 24).endCell();
     expect(() => runtime.decodeCell(wire, { rootType: 'Msg', exact: true })).toThrow(/8 bits and 0 refs remaining/);
 });
+
+it('reports trailing data behind a matched tag even when an earlier root fits', () => {
+    const runtime = runtimeBy('_ a:uint16 b:uint8 = Gen; known#ab x:uint8 = Msg;');
+    const wire = beginCell().storeUint(0xab0102, 24).endCell();
+    expect(runtime.decodeCell(wire)).toEqual({ kind: 'Msg', x: 1 });
+    expect(() => runtime.decodeCell(wire, { exact: true })).toThrow('Msg: 8 bits and 0 refs remaining');
+});
+
+it('preserves a nested payload error when a sibling leaves trailing bits', () => {
+    const runtime = runtimeBy('some$1 r:^Cell = Option; _ a:uint8 = A; _ s:uint4 = Outer; _ m:Option = Outer;');
+    const wire = beginCell().storeUint(128, 8).endCell();
+    for (const rootType of [undefined, 'Outer']) {
+        expect(() => runtime.decodeCell(wire, { rootType, exact: true })).toThrow(/No more references/);
+    }
+});
+
+it('tries the full-width nested tagless alternative at the end of the root', () => {
+    const r = runtimeBy('short$_ x:uint4 = V; full$_ x:uint8 = V; _ v:V = Root;');
+    const cell = beginCell().storeUint(42, 8).endCell();
+    expect(r.decodeCell(cell, { rootType: 'Root', exact: true })).toEqual({
+        kind: 'Root',
+        v: { kind: 'V_full', x: 42 },
+    });
+    expect(r.decodeCell(cell, { rootType: 'Root' })).toEqual({ kind: 'Root', v: { kind: 'V_short', x: 2 } });
+});

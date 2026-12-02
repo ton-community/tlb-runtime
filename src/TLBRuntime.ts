@@ -228,8 +228,6 @@ export interface DecodeCellOptions {
 
 type DecodeFrame<T, R = Result<T>> = Generator<DecodeFrame<T>, R, Result<T>>;
 class DecodeDepthError extends TLBRuntimeError {}
-class TrailingRootDataError extends TLBDataError {}
-
 export interface TLBRuntimeConfig {
     autoText: boolean;
     /** Maximum cells per SnakeString, including its first cell. Unlimited by default. */
@@ -437,7 +435,6 @@ export class TLBRuntime<T = ParsedCell> {
             if (!type || type.isAnon) continue;
             const result = this.runDecode(this.deserializeType(type, slice.clone(), [], undefined, undefined, exact));
             if (result.success) return result;
-            if (exact && result.error instanceof TrailingRootDataError) continue;
             const tagged = type.constructors.some(
                 ({ tag }) =>
                     tag.bitLen > 0 &&
@@ -600,7 +597,7 @@ export class TLBRuntime<T = ParsedCell> {
         ];
         const matchTags = type.constructors.length > 1;
 
-        let partialMatch: TLBDataError | undefined;
+        let partialMatch: ConstructorMismatch | undefined;
         let lastError: Error | undefined;
         let taggedPayloadFailed = false;
         for (const constructor of constructorsToTry) {
@@ -629,11 +626,12 @@ export class TLBRuntime<T = ParsedCell> {
                     args,
                     initialVariables,
                     context,
+                    exact,
                 );
                 if (result.success) {
                     if (exact && (prev.remainingBits || prev.remainingRefs)) {
                         if (matchedTag) taggedPayloadFailed = true;
-                        partialMatch = new TrailingRootDataError(
+                        partialMatch = new ConstructorMismatch(
                             `${type.name}: ${prev.remainingBits} bits and ${prev.remainingRefs} refs remaining`,
                         );
                         continue;
@@ -662,6 +660,7 @@ export class TLBRuntime<T = ParsedCell> {
             }
         }
 
+        if (lastError && !(lastError instanceof ConstructorMismatch)) return { success: false, error: lastError };
         return {
             success: false,
             error:
@@ -678,6 +677,7 @@ export class TLBRuntime<T = ParsedCell> {
         args: TLBFieldType[] = [],
         initialVariables?: Map<string, number | bigint>,
         context?: ParameterContext,
+        exact = false,
     ): DecodeFrame<T> {
         const kind = type.constructors.length > 1 ? `${type.name}_${constructor.name}` : type.name;
 
@@ -1922,6 +1922,7 @@ export class TLBRuntime<T = ParsedCell> {
             }
         }
 
+        const tailField = exact ? constructor.fields.filter((f) => !f.implicit).at(-1) : undefined;
         for (const field of constructor.fields) {
             // Determine field name: use provided name or generate anon0, anon1, etc. for anonymous fields
             const fieldName = field.name || `anon${anonFieldIndex++}`;
@@ -2051,6 +2052,7 @@ export class TLBRuntime<T = ParsedCell> {
                     constructor,
                     args,
                     childContext,
+                    field === tailField,
                 );
 
                 finishField(field, fieldName);
@@ -2501,6 +2503,7 @@ export class TLBRuntime<T = ParsedCell> {
         ctxConstructor: TLBConstructor,
         ctxArgs: TLBFieldType[],
         context?: ParameterContext,
+        exact = false,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
     ): DecodeFrame<T, any> {
         const value = yield* this.deserializeFieldType(
@@ -2510,6 +2513,7 @@ export class TLBRuntime<T = ParsedCell> {
             ctxConstructor,
             ctxArgs,
             context,
+            exact,
         );
 
         if (
@@ -2607,6 +2611,7 @@ export class TLBRuntime<T = ParsedCell> {
         ctxConstructor: TLBConstructor,
         ctxArgs: TLBFieldType[],
         context?: ParameterContext,
+        exact = false,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
     ): DecodeFrame<T, any> {
         // Merge context parameters into variables for evaluation
@@ -3078,6 +3083,7 @@ export class TLBRuntime<T = ParsedCell> {
                         : type.constructors[0]?.resultParameters
                           ? undefined
                           : nestedContext,
+                    exact,
                 );
                 if (!typeResult.success) {
                     if (
