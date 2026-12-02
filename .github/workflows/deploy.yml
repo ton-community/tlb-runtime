@@ -57,8 +57,9 @@ jobs:
         run: yarn run build
 
       - name: Publish
-        # TODO: Remove the explicit --tag latest after the stable release.
-        run: npm publish --access public --tag latest
+        env:
+          DIST_TAG: ${{ contains(github.ref_name, '-') && 'next' || 'latest' }}
+        run: npm publish --access public --tag "$DIST_TAG"
 
   release:
     name: Create GitHub Release

@@ -332,3 +332,58 @@ it('reports overflow during specialization as a schema error', () => {
     expect(convert).toThrow(TLBSchemaError);
     expect(convert).toThrow(/safe integer range/);
 });
+
+function recordABI(field: TolkABI['unique_types'][number], name = 'Record'): TolkABI {
+    return {
+        abi_schema_version: '1.0',
+        contract_name: '',
+        unique_types: [{ kind: 'uintN', n: 8 }, field, { kind: 'StructRef', struct_name: name }],
+        declarations: [{ kind: 'struct', name, ty_idx: 2, fields: [{ name: 'value', ty_idx: 1 }] }],
+    };
+}
+
+it.each(['Any', 'VarInteger'])('rejects a declaration shadowing built-in %s', (name) => {
+    expect(() => runtimeBy(recordABI({ kind: 'bool' }, name))).toThrow(TLBSchemaError);
+});
+
+it('rejects a physical field shadowing an implicit constant at import', () => {
+    const abi = recordABI({ kind: 'bool' });
+    abi.declarations[0].tlb_implicit_constants = [{ name: 'value', value: 1 }];
+    expect(() => runtimeBy(abi)).toThrow(/duplicate field value/);
+});
+
+it.each([
+    { kind: 'nullable', inner_ty_idx: 0 },
+    {
+        kind: 'union',
+        variants: [
+            { variant_ty_idx: 0, prefix_num: 0, prefix_len: 1 },
+            { variant_ty_idx: 0, prefix_num: 1, prefix_len: 1 },
+        ],
+    },
+])('keeps helper names when unrelated type indices shift', (field) => {
+    const abi = recordABI(field);
+    const schema = runtimeBy(abi).toTLB();
+    abi.unique_types.unshift({ kind: 'bool' });
+    abi.declarations[0].ty_idx = 3;
+    abi.declarations[0].fields = [{ name: 'value', ty_idx: 2 }];
+    if (field.variants) field.variants.forEach((v) => v.variant_ty_idx++);
+    else field.inner_ty_idx = 1;
+    expect(runtimeBy(abi).toTLB()).toBe(schema);
+});
+
+it('uses addr_none and the internal address itself for Tolk address?', () => {
+    const abi = recordABI({ kind: 'nullable', inner_ty_idx: 0 });
+    abi.unique_types[0] = { kind: 'address' };
+    const r = runtimeBy(abi);
+    for (const address of [null, new Address(0, Buffer.alloc(32, 7))]) {
+        const cell = beginCell().storeAddress(address).endCell();
+        const data = r.decodeCell(cell, { rootType: 'Record', exact: true });
+        expect(r.encodeCell(data).equals(cell)).toBe(true);
+    }
+});
+
+it('records the package version in generated ABI metadata', () => {
+    const pkg = JSON.parse(readFileSync(resolve(__dirname, '../package.json'), 'utf8'));
+    expect(runtimeBy('_ = Box;').toTolkABI().compiler_version).toBe(pkg.version);
+});

@@ -2,6 +2,10 @@ import { standaloneTLB } from './standard-tlb';
 import { TLBSchemaError } from './errors';
 import type { TLBConstructor, TLBMathExpr, TLBFieldType, TLBType } from './types';
 
+// Read the installed package version without requiring resolveJsonModule in consumers.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { version } = require('../package.json') as { version: string };
+
 /** Tolk compiler ABI v1. Indices in fields and declarations address unique_types. */
 type Node = Record<string, unknown>;
 
@@ -50,7 +54,7 @@ function identifier(value: unknown, path: string): string {
 function declarationName(name: string) {
     if (
         !/^[A-Z][A-Za-z0-9_]*$/.test(name) ||
-        /^(?:Cell|Coins|MsgAddress(?:Int|Ext)?|SnakeString|HashmapE|VarUInteger|Type)$/.test(name)
+        /^(?:Any|VarInteger|Cell|Coins|MsgAddress(?:Int|Ext)?|SnakeString|HashmapE|VarUInteger|Type)$/.test(name)
     )
         fail(name + ': unsupported TL-B type name');
 }
@@ -139,7 +143,7 @@ export function abiToTLB(abi: TolkABI): string {
                 fail(table + ': missing template');
             if (template.custom_pack_unpack || instance.custom_pack_unpack)
                 fail(String(base) + ': custom serialization');
-            let name = identifier(base, table) + '_' + instance.ty_idx;
+            let name = identifier(base, table) + 'Instance';
             while (reserved.has(name)) name += 'X';
             reserved.add(name);
             const d: Node = { ...template, name, ty_idx: instance.ty_idx, type_params: undefined };
@@ -186,16 +190,31 @@ export function abiToTLB(abi: TolkABI): string {
             const idx = i as number;
             const known = helpers.get(idx);
             if (known) return known;
-            let name = 'TolkValue' + idx;
+            let name = 'TolkValue_' + path.replace(/[^A-Za-z0-9_]/g, '_');
             while (names.has(name)) name += 'X';
             names.add(name);
             helpers.set(idx, name);
+            let inner = t.kind === 'nullable' ? type(t.inner_ty_idx) : undefined;
+            const aliases = new Set<Node>();
+            while (inner?.kind === 'AliasRef') {
+                if (aliases.has(inner)) fail(path + ': cyclic nullable alias');
+                aliases.add(inner);
+                const alias = declarations.find((d) => type(d.ty_idx) === inner);
+                if (!alias) fail(path + ': unresolved nullable alias');
+                inner = type(alias.target_ty_idx);
+            }
+            const optionalAddress = inner?.kind === 'address';
             helperLines.push(
                 ...(t.kind === 'union'
                     ? unionLines(t, name)
                     : [
-                          line('nothing', '0', '', name),
-                          line('just', '1', 'value:' + fieldType(t.inner_ty_idx, path, new Set(seen).add(t)), name),
+                          line('nothing', optionalAddress ? '00' : '0', '', name),
+                          line(
+                              'just',
+                              optionalAddress ? '' : '1',
+                              'value:' + fieldType(t.inner_ty_idx, path, new Set(seen).add(t)),
+                              name,
+                          ),
                       ]),
             );
             return name;
@@ -225,13 +244,20 @@ export function abiToTLB(abi: TolkABI): string {
         return builtin.get(String(t.kind)) ?? fail(path + ': unsupported field type ' + String(t.kind));
     }
     function fields(d: Node): string {
+        const names = new Set<string>();
+        function fieldName(value: unknown): string {
+            const name = identifier(value, String(d.name));
+            if (names.has(name)) fail(d.name + ': duplicate field ' + name);
+            names.add(name);
+            return name;
+        }
         const constants = list(d.tlb_implicit_constants ?? [], String(d.name)).map((c) => {
-            const name = identifier(c.name, String(d.name));
+            const name = fieldName(c.name);
             const value = integer(c.value, 0, Number.MAX_SAFE_INTEGER, String(d.name));
             return '{' + name + ':#} {' + name + ' = ' + value + '}';
         });
         const physical = list(d.fields, String(d.name) + '.fields').map((f) => {
-            const name = identifier(f.name, String(d.name));
+            const name = fieldName(f.name);
             return name + ':' + fieldType(f.ty_idx, d.name + '.' + name);
         });
         return [...constants, ...physical].join(' ');
@@ -509,6 +535,6 @@ export function tlbToABI(types: ReadonlyMap<string, TLBType>, lastTypeName?: str
         struct_instantiations: [],
         alias_instantiations: [],
         compiler_name: 'tlb-runtime',
-        compiler_version: '1.0.0-alpha.6',
+        compiler_version: version,
     };
 }
