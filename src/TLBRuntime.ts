@@ -15,7 +15,7 @@ import {
 
 import { compileLegacySchema, legacyFieldName } from './legacySchema';
 import { Schema } from './schema';
-import { decodeBits, stringToBits, toCell } from './common';
+import { type CellInput, decodeBits, stringToBits, toCell } from './common';
 import { MathExprEvaluator, safeExpressionNumber, UnboundVariableError } from './MathExprEvaluator';
 import { Result, unwrap } from './Result';
 import { TLBRuntimeError, TLBSchemaError, TLBDataError, UnknownKindError } from './errors';
@@ -216,12 +216,15 @@ function tagKey(tag: TLBConstructorTag): string {
 
 export interface DecodeCellOptions {
     rootType?: string;
+    /** Require the selected constructor to consume every bit and reference in the root cell. */
+    exact?: boolean;
     /** Numeric TL-B arguments in result-type order, e.g. [4] for "Tree 4". */
     args?: readonly number[];
 }
 
 type DecodeFrame<T, R = Result<T>> = Generator<DecodeFrame<T>, R, Result<T>>;
 class DecodeDepthError extends TLBRuntimeError {}
+class TrailingRootDataError extends TLBDataError {}
 
 export interface TLBRuntimeConfig {
     autoText: boolean;
@@ -319,12 +322,12 @@ export class TLBRuntime<T = ParsedCell> {
         return TLBRuntime.create(schema, this.config, this.compileSchema);
     }
 
-    decodeCell(data: Cell | string, options?: DecodeCellOptions): DecodedRoot<T> {
+    decodeCell(data: CellInput, options?: DecodeCellOptions): DecodedRoot<T> {
         return unwrap(this.deserialize(data, options)) as DecodedRoot<T>;
     }
 
     /** @deprecated Use decodeCell instead. */
-    parseCell(data: Cell | string): ParsedCell {
+    parseCell(data: CellInput): ParsedCell {
         return this.decodeCell(data);
     }
 
@@ -355,7 +358,7 @@ export class TLBRuntime<T = ParsedCell> {
         return null;
     }
 
-    deserialize(data: Cell | string, options: boolean | DecodeCellOptions = false): Result<T> {
+    deserialize(data: CellInput, options: boolean | DecodeCellOptions = false): Result<T> {
         try {
             return this.decodeRoot(data, options);
         } catch (error) {
@@ -364,12 +367,12 @@ export class TLBRuntime<T = ParsedCell> {
         }
     }
 
-    private decodeRoot(data: Cell | string, options: boolean | DecodeCellOptions): Result<T> {
-        const parsed = typeof data === 'string' ? toCell(data) : { success: true as const, value: data };
+    private decodeRoot(data: CellInput, options: boolean | DecodeCellOptions): Result<T> {
+        const parsed = toCell(data);
         if (!parsed.success) return parsed;
         const slice = parsed.value.asSlice();
         const findByTag = options === true;
-        const { rootType, args } = typeof options === 'boolean' ? {} : options;
+        const { rootType, args, exact = false } = typeof options === 'boolean' ? {} : options;
         if (rootType !== undefined) {
             const type = this.typeMap.get(rootType);
             if (!type) return { success: false, error: new TLBDataError(`Unknown root type: ${rootType}`) };
@@ -381,7 +384,7 @@ export class TLBRuntime<T = ParsedCell> {
             }));
             if (!type.constructors.some((c) => c.parameters.length >= bindings.length))
                 return { success: false, error: new TLBDataError(`Too many arguments for ${type.name}`) };
-            return this.runDecode(this.deserializeType(type, slice, bindings));
+            return this.runDecode(this.deserializeType(type, slice, bindings, undefined, undefined, exact));
         }
         if (args !== undefined)
             return { success: false, error: new TLBDataError('Numeric arguments require a root type') };
@@ -397,8 +400,9 @@ export class TLBRuntime<T = ParsedCell> {
             if (name === undefined) continue;
             const type = this.typeMap.get(name);
             if (!type || type.isAnon) continue;
-            const result = this.runDecode(this.deserializeType(type, slice.clone(), []));
+            const result = this.runDecode(this.deserializeType(type, slice.clone(), [], undefined, undefined, exact));
             if (result.success) return result;
+            if (exact && result.error instanceof TrailingRootDataError) continue;
             const tagged = type.constructors.some(
                 ({ tag }) =>
                     tag.bitLen > 0 &&
@@ -415,7 +419,7 @@ export class TLBRuntime<T = ParsedCell> {
         }
         return {
             success: false,
-            error: new TLBDataError('No matching constructor'),
+            error: new TLBDataError(exact ? 'No root type consumed the entire cell' : 'No matching constructor'),
         };
     }
 
@@ -506,6 +510,7 @@ export class TLBRuntime<T = ParsedCell> {
         args: TLBFieldType[] = [],
         initialVariables?: Map<string, number | bigint>,
         context?: ParameterContext,
+        exact = false,
     ): DecodeFrame<T> {
         // If type has implicit parameters and we have type arguments,
         // build a context from type arguments before trying constructors
@@ -560,6 +565,7 @@ export class TLBRuntime<T = ParsedCell> {
         ];
         const matchTags = type.constructors.length > 1;
 
+        let partialMatch: TLBDataError | undefined;
         let lastError: Error | undefined;
         let taggedPayloadFailed = false;
         for (const constructor of constructorsToTry) {
@@ -590,6 +596,13 @@ export class TLBRuntime<T = ParsedCell> {
                     context,
                 );
                 if (result.success) {
+                    if (exact && (prev.remainingBits || prev.remainingRefs)) {
+                        if (matchedTag) taggedPayloadFailed = true;
+                        partialMatch = new TrailingRootDataError(
+                            `${type.name}: ${prev.remainingBits} bits and ${prev.remainingRefs} refs remaining`,
+                        );
+                        continue;
+                    }
                     const bitsUsed = data.remainingBits - prev.remainingBits;
                     const refsUsed = data.remainingRefs - prev.remainingRefs;
 
@@ -617,6 +630,7 @@ export class TLBRuntime<T = ParsedCell> {
         return {
             success: false,
             error:
+                partialMatch ??
                 lastError ??
                 new ConstructorMismatch(`Failed to deserialize type ${type.name}: no matching constructor found`),
         };

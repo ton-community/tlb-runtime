@@ -18,6 +18,8 @@ For a factory that returns a `Result`, use `TLBRuntime.compile(schema, config)` 
 
 Root inference tries earlier declarations after an incomplete tag, or when a tagless candidate lacks a reference or fails its constraints or result arguments. A failed payload read or invalid data behind a fully matched root or nested tag reports an error. Pass `{ rootType }` to `runtime.decodeCell` to read a different declaration explicitly, including an earlier tagless root.
 
+Pass a single-root BoC as a `Uint8Array` or Node.js `Buffer` directly to `decodeCell`. To require the decoder to consume every bit and reference in the root, use `runtime.decodeCell(bytes, { exact: true })`. You can also supply `rootType` to check a specific declaration. By default, decoding allows trailing root data.
+
 With `autoText` enabled (the default), `bits` fields with a whole number of bytes decode as strings when their bytes form valid UTF-8 text. Tabs and line breaks are allowed. Invalid UTF-8 and other control characters keep the value as a `BitString`, preserving the original bytes for encoding.
 
 ### Simple
