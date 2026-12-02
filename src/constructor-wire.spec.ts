@@ -13,6 +13,18 @@ it.each([
     expect(runtime.encodeCell(value).equals(wire)).toBe(true);
 });
 
+it.each([
+    ['_:uint8', '_', 0x9f1e5d7c],
+    ['uint8', 'anon0', 0x9f1e5d7c],
+    ['_:(## 8)', '_', 0xd3f585bd],
+] as const)('uses the canonical tlbc tag for the unnamed field %s', (field, key, tag) => {
+    const runtime = runtimeBy(`sample ${field} = Box;`);
+    const wire = beginCell().storeUint(tag, 32).storeUint(42, 8).endCell();
+    const value = { kind: 'Box', [key]: 42 };
+    expect(runtime.decodeCell(wire)).toEqual(value);
+    expect(runtime.encodeCell(value).equals(wire)).toBe(true);
+});
+
 it('preserves the empty tag encoded by #8_', () => {
     const runtime = runtimeBy('_#8_ x:uint8 = Box;');
     const wire = beginCell().storeUint(42, 8).endCell();
