@@ -143,3 +143,49 @@ it('tries the full-width nested tagless alternative at the end of the root', () 
     });
     expect(r.decodeCell(cell, { rootType: 'Root' })).toEqual({ kind: 'Root', v: { kind: 'V_short', x: 2 } });
 });
+
+describe('exact inline tails', () => {
+    const alternatives = 'short$_ x:uint8 = T; full$_ x:uint8 y:uint8 = T;';
+    const body = beginCell().storeUint(0x0102, 16);
+    const ref = beginCell().storeUint(7, 8).endCell();
+
+    it.each(['r:^Cell', '^[ z:uint8 ]', 'r:^Cell s:^Cell'])('reserves the following refs for %s', (suffix) => {
+        const r = runtimeBy(alternatives + ' _ t:T ' + suffix + ' = Root;');
+        const cell = beginCell().storeBuilder(body).storeRef(ref);
+        if (suffix.includes('s:^Cell')) cell.storeRef(ref);
+        const wire = cell.endCell();
+        const data = r.decodeCell(wire, { rootType: 'Root', exact: true });
+        expect(data.t).toEqual({ kind: 'T_full', x: 1, y: 2 });
+        expect(r.encodeCell(data).equals(wire)).toBe(true);
+    });
+
+    it.each([
+        ['_ {X:Type} v:X = Box X;', 'Box', false],
+        ['nothing$0 {X:Type} = Maybe X; just$1 {X:Type} v:X = Maybe X;', 'Maybe', true],
+    ] as const)('forwards the tail through %s', (schema, type, tagged) => {
+        const r = runtimeBy(alternatives + schema + ' _ b:(' + type + ' T) = Root;');
+        const cell = beginCell();
+        if (tagged) cell.storeBit(true);
+        const wire = cell.storeBuilder(body).endCell();
+        const data = r.decodeCell(wire, { rootType: 'Root', exact: true });
+        expect(r.encodeCell(data).equals(wire)).toBe(true);
+    });
+
+    it('reserves parent and wrapper refs while the inline body reads its own ref', () => {
+        const r = runtimeBy(
+            'short$_ x:uint8 = T; full$_ x:uint8 value:^Cell = T; _ {X:Type} v:X a:^Cell = Box X; _ b:(Box T) z:^Cell = Root;',
+        );
+        const cell = beginCell().storeUint(1, 8).storeRef(ref).storeRef(ref).storeRef(ref).endCell();
+        const data = r.decodeCell(cell, { rootType: 'Root', exact: true });
+        expect(data).toMatchObject({ b: { v: { kind: 'T_full' } } });
+        expect(r.encodeCell(data).equals(cell)).toBe(true);
+    });
+});
+
+it('rejects unclaimed references after reserving the declared suffix', () => {
+    const r = runtimeBy('_ n:uint8 = Body; _ body:Body r:^Cell = Root;');
+    const ref = beginCell().endCell();
+    const wire = beginCell().storeUint(42, 8).storeRef(ref).storeRef(ref).endCell();
+    expect(() => r.decodeCell(wire, { rootType: 'Root', exact: true })).toThrow(TLBDataError);
+    expect(r.decodeCell(wire, { rootType: 'Root' }).body).toEqual({ kind: 'Body', n: 42 });
+});

@@ -10,15 +10,15 @@ npm install @ton-community/tlb-runtime
 
 ## Usage
 
-For new code, use `runtimeBy(schema)` and `decodeCell(schema, cell)` or `runtime.decodeCell(cell)`. The deprecated schema factory `parseTLB` uses the previous schema compiler to preserve its built-in types and normalized field names. A runtime created this way keeps that compiler when its schema changes. The previous names `parseTLB`, `parseCell` and `runtime.parseCell` remain available with deprecation annotations. Use `TypedCell` for decoded records and `DecodedCell` for field values in place of the deprecated `ParsedCell` type.
+For new code, use `runtimeBy(schema)` and `decodeCell(schema, cell)` or `runtime.decodeCell(cell)`. The deprecated schema factory `parseTLB` uses the previous schema compiler to preserve its built-in types and normalized field names. A runtime created this way keeps that compiler when switching between TL-B schemas. The previous names `parseTLB`, `parseCell` and `runtime.parseCell` remain available with deprecation annotations. Use `TypedCell` for decoded records and `DecodedCell` for field values in place of the deprecated `ParsedCell` type.
 
 Pair the deprecated free `encodeCell(schema, data)` with `parseCell(schema, cell)` for alpha.4 records. Pair `runtime.encodeCell(data)` with `runtime.decodeCell(cell)` or the free `decodeCell(schema, cell)` for current schemas. A declared `VarInteger 5` uses a five-bit length prefix in the legacy format and a three-bit prefix in the current format. Choose the compiler that wrote the cell when reading stored data.
 
-For a factory that returns a `Result`, use `TLBRuntime.compile(schema, config)` with the current compiler. `TLBRuntime.from(schema, config)` retains the alpha.4 compiler, including normalized field names such as `const0` and the original length prefix for declared `VarInteger` fields.
+For a factory that returns a `Result`, use `TLBRuntime.compile(schema, config)` with the current compiler. `TLBRuntime.from(tlbText, config)` retains the alpha.4 compiler, including normalized field names such as `const0` and the original length prefix for declared `VarInteger` fields. Passing a Tolk ABI object or its JSON text to any factory selects the current compiler. The resulting runtime also uses it for TL-B text passed to `changeSchema()`.
 
 Root inference tries earlier declarations after an incomplete tag, or when a tagless candidate lacks a reference or fails its constraints or result arguments. A failed payload read or invalid data behind a fully matched root or nested tag reports an error. Pass `{ rootType }` to `runtime.decodeCell` to read a different declaration explicitly, including an earlier tagless root.
 
-Pass a single-root BoC as a `Uint8Array` or Node.js `Buffer` directly to `decodeCell`. To require the decoder to consume every bit and reference in the root, use `runtime.decodeCell(bytes, { exact: true })`. You can also supply `rootType` to check a specific declaration. By default, decoding allows trailing root data. Exact mode tries alternative constructors for a named inline field at the end of the root. Earlier ambiguous fields use declaration order; give their constructors distinct tags when later fields depend on that choice.
+Pass a single-root BoC as a `Uint8Array` or Node.js `Buffer` directly to `decodeCell`. To require the decoder to consume every bit and reference in the root, use `runtime.decodeCell(bytes, { exact: true })`. You can also supply `rootType` to check a specific declaration. By default, decoding allows trailing root data. Exact mode tries alternative constructors for a named inline field at the end of the root bits, including through a bound type parameter. Trailing reference fields and reference groups reserve their own slots. Earlier ambiguous fields use declaration order; give their constructors distinct tags when later fields depend on that choice.
 
 With `autoText` enabled (the default), `bits` fields with a whole number of bytes decode as strings when their bytes form valid UTF-8 text. Tabs and line breaks are allowed. Invalid UTF-8 and other control characters keep the value as a `BitString`, preserving the original bytes for encoding.
 
@@ -35,7 +35,7 @@ const tlb = fromABI.toTLB();
 const abi = runtimeBy('_ count:uint32 = Storage;').toTolkABI();
 ```
 
-`toTLB()` returns the original TL-B text or the cell declarations derived from ABI. `toTolkABI()` returns an independent copy of the original ABI, including getters, events and compiler metadata. For a TL-B input it builds an ABI 1.0 type table with empty contract sections. Keep the original ABI when those sections matter.
+`toTLB()` returns the original TL-B text or the cell declarations derived from ABI. `toTolkABI()` returns an independent copy of the original ABI, including getters, events and compiler metadata. For a TL-B input it builds an ABI 1.0 type table with `storage: {}`, the representation emitted by Tolk when a contract declares no storage type. TL-B alone does not identify which type holds contract storage. Keep the original ABI when those sections matter.
 
 ABI-derived TL-B includes the standard declarations used by its fields and their dependencies so it can be compiled with `tlbc`. Constructor tags use hexadecimal when their width is a multiple of four, binary for other widths and `#_` for the empty tag. Leading zeros preserve the declared bit width.
 

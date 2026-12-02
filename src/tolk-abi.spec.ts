@@ -387,3 +387,14 @@ it('records the package version in generated ABI metadata', () => {
     const pkg = JSON.parse(readFileSync(resolve(__dirname, '../package.json'), 'utf8'));
     expect(runtimeBy('_ = Box;').toTolkABI().compiler_version).toBe(pkg.version);
 });
+
+it('uses the modern compiler after loading ABI through from()', () => {
+    const next = unwrap(unwrap(TLBRuntime.from(fixture())).changeSchema('_ const:# = Record;'));
+    expect(next.decodeCell(beginCell().storeUint(3, 32).endCell())).toEqual({ kind: 'Record', const: 3 });
+});
+
+it('emits empty storage for a layout-only ABI and preserves supplied contract storage', () => {
+    const abi = fixture();
+    expect(runtimeBy(abi).toTolkABI().storage).toEqual(abi.storage);
+    expect(runtimeBy('_ x:uint8 = Record;').toTolkABI()).toHaveProperty('storage', {});
+});

@@ -29,6 +29,8 @@ export function writeSnakeString(value: string, builder: Builder, limit: number)
     const firstBytes = Math.floor(builder.availableBits / 8);
     const length = Buffer.byteLength(value, 'utf8');
     checkDepth(1 + Math.ceil(Math.max(0, length - firstBytes) / 127), limit);
+    if (length > firstBytes && builder.availableRefs === 0)
+        throw new TLBDataError('SnakeString needs a reference slot');
     const bytes = Buffer.from(value, 'utf8');
     let next: Cell | undefined;
     for (let end = length; end > firstBytes; ) {

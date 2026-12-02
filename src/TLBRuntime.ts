@@ -417,7 +417,9 @@ export class TLBRuntime<T = ParsedCell> {
             }));
             if (!type.constructors.some((c) => c.parameters.length >= bindings.length))
                 return { success: false, error: new TLBDataError(`Too many arguments for ${type.name}`) };
-            return this.runDecode(this.deserializeType(type, slice, bindings, undefined, undefined, exact));
+            return this.runDecode(
+                this.deserializeType(type, slice, bindings, undefined, undefined, exact ? 0 : undefined),
+            );
         }
         if (args !== undefined)
             return { success: false, error: new TLBDataError('Numeric arguments require a root type') };
@@ -433,7 +435,9 @@ export class TLBRuntime<T = ParsedCell> {
             if (name === undefined) continue;
             const type = this.typeMap.get(name);
             if (!type || type.isAnon) continue;
-            const result = this.runDecode(this.deserializeType(type, slice.clone(), [], undefined, undefined, exact));
+            const result = this.runDecode(
+                this.deserializeType(type, slice.clone(), [], undefined, undefined, exact ? 0 : undefined),
+            );
             if (result.success) return result;
             const tagged = type.constructors.some(
                 ({ tag }) =>
@@ -542,7 +546,7 @@ export class TLBRuntime<T = ParsedCell> {
         args: TLBFieldType[] = [],
         initialVariables?: Map<string, number | bigint>,
         context?: ParameterContext,
-        exact = false,
+        reservedRefs?: number,
     ): DecodeFrame<T> {
         // If type has implicit parameters and we have type arguments,
         // build a context from type arguments before trying constructors
@@ -626,10 +630,10 @@ export class TLBRuntime<T = ParsedCell> {
                     args,
                     initialVariables,
                     context,
-                    exact,
+                    reservedRefs,
                 );
                 if (result.success) {
-                    if (exact && (prev.remainingBits || prev.remainingRefs)) {
+                    if (reservedRefs !== undefined && (prev.remainingBits || prev.remainingRefs !== reservedRefs)) {
                         if (matchedTag) taggedPayloadFailed = true;
                         partialMatch = new ConstructorMismatch(
                             `${type.name}: ${prev.remainingBits} bits and ${prev.remainingRefs} refs remaining`,
@@ -677,7 +681,7 @@ export class TLBRuntime<T = ParsedCell> {
         args: TLBFieldType[] = [],
         initialVariables?: Map<string, number | bigint>,
         context?: ParameterContext,
-        exact = false,
+        reservedRefs?: number,
     ): DecodeFrame<T> {
         const kind = type.constructors.length > 1 ? `${type.name}_${constructor.name}` : type.name;
 
@@ -1922,7 +1926,24 @@ export class TLBRuntime<T = ParsedCell> {
             }
         }
 
-        const tailField = exact ? constructor.fields.filter((f) => !f.implicit).at(-1) : undefined;
+        let tailField: TLBField | undefined;
+        let tailRefs = reservedRefs;
+        if (tailRefs !== undefined) {
+            for (let i = constructor.fields.length - 1; i >= 0; i--) {
+                const f = constructor.fields[i];
+                if (f.implicit) continue;
+                if (
+                    f.subFields.length ||
+                    f.fieldType.kind === 'TLBRefType' ||
+                    f.fieldType.kind === 'TLBCellInsideType'
+                ) {
+                    tailRefs++;
+                    continue;
+                }
+                tailField = f;
+                break;
+            }
+        }
         for (const field of constructor.fields) {
             // Determine field name: use provided name or generate anon0, anon1, etc. for anonymous fields
             const fieldName = field.name || `anon${anonFieldIndex++}`;
@@ -2052,7 +2073,7 @@ export class TLBRuntime<T = ParsedCell> {
                     constructor,
                     args,
                     childContext,
-                    field === tailField,
+                    field === tailField ? tailRefs : undefined,
                 );
 
                 finishField(field, fieldName);
@@ -2503,7 +2524,7 @@ export class TLBRuntime<T = ParsedCell> {
         ctxConstructor: TLBConstructor,
         ctxArgs: TLBFieldType[],
         context?: ParameterContext,
-        exact = false,
+        reservedRefs?: number,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
     ): DecodeFrame<T, any> {
         const value = yield* this.deserializeFieldType(
@@ -2513,7 +2534,7 @@ export class TLBRuntime<T = ParsedCell> {
             ctxConstructor,
             ctxArgs,
             context,
-            exact,
+            reservedRefs,
         );
 
         if (
@@ -2611,7 +2632,7 @@ export class TLBRuntime<T = ParsedCell> {
         ctxConstructor: TLBConstructor,
         ctxArgs: TLBFieldType[],
         context?: ParameterContext,
-        exact = false,
+        reservedRefs?: number,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
     ): DecodeFrame<T, any> {
         // Merge context parameters into variables for evaluation
@@ -2765,6 +2786,7 @@ export class TLBRuntime<T = ParsedCell> {
                         ctxConstructor,
                         ctxArgs,
                         context,
+                        reservedRefs,
                     );
                 }
                 if (fieldType.name === 'Bool') {
@@ -3083,7 +3105,7 @@ export class TLBRuntime<T = ParsedCell> {
                         : type.constructors[0]?.resultParameters
                           ? undefined
                           : nestedContext,
-                    exact,
+                    reservedRefs,
                 );
                 if (!typeResult.success) {
                     if (

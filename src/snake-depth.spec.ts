@@ -44,3 +44,11 @@ it.each(['SnakeString', '^SnakeString'])('rejects malformed UTF-8 in %s and pres
     expect(data.text).toBe('\uFEFFa');
     expect(r.encodeCell(data).equals(original)).toBe(true);
 });
+
+it('reports a data error when a SnakeString continuation needs a fifth reference', () => {
+    const r = runtimeBy('_ a:^Cell b:^Cell c:^Cell d:^Cell text:SnakeString = Message;');
+    const ref = beginCell().endCell();
+    const encode = (text: string) => r.encodeCell({ kind: 'Message', a: ref, b: ref, c: ref, d: ref, text });
+    expect(encode('x'.repeat(127)).refs).toHaveLength(4);
+    expect(() => encode('x'.repeat(128))).toThrow(TLBDataError);
+});
