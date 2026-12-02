@@ -1,6 +1,76 @@
 import { beginCell, Builder, Cell, Slice } from '@ton/core';
 
-import { TLBDataError } from './errors';
+import { TLBDataError, TLBSchemaError } from './errors';
+import type { TLBField, TLBFieldType, TLBType } from './types';
+
+// A named inline wrapper inherits the cell-tail requirement of its constructors.
+export function validateSnakeTails(types: ReadonlyMap<string, TLBType>): void {
+    type Layout = { type: TLBType; tailArgs: number[]; consumesTail: boolean };
+    const layouts = new Map<string, Layout>();
+    function layout(type: TLBType, tailArgs: number[]): Layout {
+        const key = type.name + ':' + tailArgs.join(',');
+        let known = layouts.get(key);
+        if (!known) {
+            known = { type, tailArgs, consumesTail: false };
+            layouts.set(key, known);
+        }
+        return known;
+    }
+
+    function consumesTail(t: TLBFieldType, params: ReadonlySet<string>): boolean {
+        if (t.kind === 'TLBNamedType') {
+            if (t.name === 'SnakeString' || params.has(t.name)) return true;
+            const target = types.get(t.name);
+            if (!target) return false;
+            const tailArgs = t.arguments.flatMap((arg, i) => (consumesTail(arg, params) ? [i] : []));
+            return layout(target, tailArgs).consumesTail;
+        }
+        if ('value' in t && typeof t.value === 'object') {
+            const inner = consumesTail(t.value, params);
+            return (
+                inner && (t.kind === 'TLBCondType' || t.kind === 'TLBConditionalType' || t.kind === 'TLBMultipleType')
+            );
+        }
+        return false;
+    }
+
+    function check(fields: TLBField[], owner: string, params: ReadonlySet<string>): boolean {
+        let tail = false;
+        for (const f of fields) {
+            if (f.implicit) continue;
+            const t = f.fieldType;
+            if (
+                (t.kind === 'TLBNumberType' || t.kind === 'TLBBitsType') &&
+                t.bits.kind === 'TLBNumberExpr' &&
+                t.bits.n === 0
+            )
+                continue;
+            if (tail)
+                throw new TLBSchemaError(owner + ': inline SnakeString must be last in its cell; use ^SnakeString');
+            if (f.subFields.length) check(f.subFields, owner, params);
+            else tail = consumesTail(t, params);
+        }
+        return tail;
+    }
+    for (const type of types.values()) layout(type, []);
+    let changed: boolean;
+    do {
+        changed = false;
+        for (const entry of layouts.values()) {
+            for (const c of entry.type.constructors) {
+                const params = new Set(
+                    entry.tailArgs.flatMap((i) =>
+                        c.parameters[i]?.variable.type === 'Type' ? [c.parameters[i].variable.name] : [],
+                    ),
+                );
+                if (check(c.fields, entry.type.name, params) && !entry.consumesTail) {
+                    entry.consumesTail = true;
+                    changed = true;
+                }
+            }
+        }
+    } while (changed);
+}
 
 function checkDepth(depth: number, limit: number) {
     if (depth > limit) throw new TLBDataError(`SnakeString exceeds ${limit} cells`);

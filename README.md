@@ -18,7 +18,7 @@ For a factory that returns a `Result`, use `TLBRuntime.compile(schema, config)` 
 
 Root inference tries earlier declarations after an incomplete tag, or when a tagless candidate lacks a reference or fails its constraints or result arguments. A failed payload read or invalid data behind a fully matched root or nested tag reports an error. Pass `{ rootType }` to `runtime.decodeCell` to read a different declaration explicitly, including an earlier tagless root.
 
-Pass a single-root BoC as a `Uint8Array` or Node.js `Buffer` directly to `decodeCell`. To require the decoder to consume every bit and reference in the root, use `runtime.decodeCell(bytes, { exact: true })`. You can also supply `rootType` to check a specific declaration. By default, decoding allows trailing root data. Exact mode tries alternative constructors for a named inline field at the end of the root bits, including through a bound type parameter. Trailing reference fields and reference groups reserve their own slots. Earlier ambiguous fields use declaration order; give their constructors distinct tags when later fields depend on that choice.
+Pass a single-root BoC as a `Uint8Array` or Node.js `Buffer` directly to `decodeCell`. To require the decoder to consume every bit and reference in the root, use `runtime.decodeCell(bytes, { exact: true })`. You can also supply `rootType` to check a specific declaration. By default, decoding allows trailing root data. Exact mode tries alternative constructors for a named inline field at the end of the root bits, including through a bound type parameter. Trailing references and reference groups reserve their own slots. A conditional reference reserves a slot when its already decoded flag is set. During root inference, an integer read that runs out of bits raises a read error even in exact mode; pass `rootType` to select an earlier, shorter declaration. Earlier ambiguous fields use declaration order; give their constructors distinct tags when later fields depend on that choice.
 
 With `autoText` enabled (the default), `bits` fields with a whole number of bytes decode as strings when their bytes form valid UTF-8 text. Tabs and line breaks are allowed. Invalid UTF-8 and other control characters keep the value as a `BitString`, preserving the original bytes for encoding.
 
@@ -45,7 +45,7 @@ The adapter supports concrete structs, compiler-resolved generic instantiations,
 
 Unsupported layouts raise `TLBSchemaError`. These include executable custom serializers, uninstantiated generic layouts and TL-B constructors with dependent widths or constraints. Use the original schema to process these layouts.
 
-SnakeString fields require valid UTF-8 across the whole chain. Malformed input raises `TLBDataError`. Use a bits or cell field when the payload contains arbitrary bytes.
+An inline `SnakeString` must end its cell because it consumes the remaining bits and the continuation reference. Use `^SnakeString` when more fields follow. SnakeString fields require valid UTF-8 across the whole chain. Malformed input raises `TLBDataError`. Use a bits or cell field when the payload contains arbitrary bytes.
 
 ### Simple
 

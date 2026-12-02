@@ -189,3 +189,13 @@ it('rejects unclaimed references after reserving the declared suffix', () => {
     expect(() => r.decodeCell(wire, { rootType: 'Root', exact: true })).toThrow(TLBDataError);
     expect(r.decodeCell(wire, { rootType: 'Root' }).body).toEqual({ kind: 'Body', n: 42 });
 });
+
+it.each([0, 1])('reserves an active conditional reference with flag %i', (flag) => {
+    const r = runtimeBy('short$_ a:uint8 = Inner; long$_ a:uint16 = Inner; _ f:(## 1) x:Inner y:f?^Cell = T;');
+    const builder = beginCell().storeBit(flag).storeUint(0x1234, 16);
+    if (flag) builder.storeRef(beginCell().endCell());
+    const cell = builder.endCell();
+    const data = r.decodeCell(cell, { rootType: 'T', exact: true });
+    expect(data.x).toEqual({ kind: 'Inner_long', a: 0x1234 });
+    expect(r.encodeCell(data).equals(cell)).toBe(true);
+});

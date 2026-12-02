@@ -1928,10 +1928,19 @@ export class TLBRuntime<T = ParsedCell> {
 
         let tailField: TLBField | undefined;
         let tailRefs = reservedRefs;
+        const conditionalRefs: _TLBMathExpr[] = [];
         if (tailRefs !== undefined) {
             for (let i = constructor.fields.length - 1; i >= 0; i--) {
                 const f = constructor.fields[i];
                 if (f.implicit) continue;
+                const ft = f.fieldType;
+                if (
+                    ft.kind === 'TLBCondType' &&
+                    (ft.value.kind === 'TLBRefType' || ft.value.kind === 'TLBCellInsideType')
+                ) {
+                    conditionalRefs.push(ft.condition);
+                    continue;
+                }
                 if (
                     f.subFields.length ||
                     f.fieldType.kind === 'TLBRefType' ||
@@ -2066,6 +2075,17 @@ export class TLBRuntime<T = ParsedCell> {
                     value[fieldName] = subfields;
                 }
             } else {
+                let expectedRefs = field === tailField ? tailRefs : undefined;
+                if (expectedRefs !== undefined && conditionalRefs.length) {
+                    const evaluator = new MathExprEvaluator(variables);
+                    try {
+                        for (const condition of conditionalRefs) if (evaluator.evaluate(condition)) expectedRefs++;
+                    } catch (error) {
+                        // A suffix controlled by the field being decoded has no known size yet.
+                        if (!(error instanceof UnboundVariableError)) throw error;
+                        expectedRefs = undefined;
+                    }
+                }
                 value[fieldName] = yield* this.deserializeField(
                     field,
                     slice,
@@ -2073,7 +2093,7 @@ export class TLBRuntime<T = ParsedCell> {
                     constructor,
                     args,
                     childContext,
-                    field === tailField ? tailRefs : undefined,
+                    expectedRefs,
                 );
 
                 finishField(field, fieldName);
@@ -4920,8 +4940,12 @@ export function runtimeBy<T = TypedCell>(
     schema: string | Cell | TolkABI,
     config?: Partial<TLBRuntimeConfig>,
 ): TLBRuntime<T> {
-    if (!(schema instanceof Cell)) return unwrap(TLBRuntime.compile<T>(schema, config));
-    throw new TLBSchemaError('Not implemented');
+    if (
+        schema instanceof Cell ||
+        (typeof schema === 'object' && schema !== null && typeof schema.beginParse === 'function')
+    )
+        throw new TLBSchemaError('Expected TL-B text or a Tolk ABI; pass cells to decodeCell');
+    return unwrap(TLBRuntime.compile<T>(schema, config));
 }
 
 /** @deprecated Use runtimeBy instead. */

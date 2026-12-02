@@ -398,3 +398,26 @@ it('emits empty storage for a layout-only ABI and preserves supplied contract st
     expect(runtimeBy(abi).toTolkABI().storage).toEqual(abi.storage);
     expect(runtimeBy('_ x:uint8 = Record;').toTolkABI()).toHaveProperty('storage', {});
 });
+
+it('re-exports nullable addresses from a selected ABI root and from standalone TL-B', () => {
+    const abi = recordABI({ kind: 'nullable', inner_ty_idx: 0 });
+    abi.unique_types[0] = { kind: 'address' };
+    const original = runtimeBy(abi);
+    for (const exported of [
+        () => original.toTolkABI({ rootType: 'Record' }),
+        () => runtimeBy(original.toTLB()).toTolkABI(),
+    ]) {
+        const result = exported();
+        expect(result.unique_types).toContainEqual({
+            kind: 'nullable',
+            inner_ty_idx: result.unique_types.findIndex((t) => t.kind === 'address'),
+        });
+        const restored = runtimeBy(result);
+        for (const addr of [null, new Address(0, Buffer.alloc(32, 7))]) {
+            const wire = beginCell().storeAddress(addr).endCell();
+            const data = restored.decodeCell(wire, { rootType: 'Record', exact: true });
+            expect(data).toEqual(original.decodeCell(wire, { rootType: 'Record', exact: true }));
+            expect(restored.encodeCell(data).equals(wire)).toBe(true);
+        }
+    }
+});

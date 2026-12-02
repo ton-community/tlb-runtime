@@ -17,6 +17,7 @@ import {
     walk,
 } from 'tlb-parser-v2';
 
+import { validateSnakeTails } from '../snake-string';
 import { Result } from '../Result';
 import { TLBSchemaError } from '../errors';
 import { SymbolMap } from './SymbolMap';
@@ -1723,6 +1724,7 @@ export class Schema {
             }
         }
 
+        validateSnakeTails(types);
         return types;
     }
 

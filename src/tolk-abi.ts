@@ -322,6 +322,8 @@ export function abiToTLB(abi: TolkABI): string {
         }
         if (d.kind === 'struct') return line('_', prefix(d.prefix, String(d.name)), fields(d), d.name);
         const target = type(d.target_ty_idx);
+        if (target.kind === 'nullable' && type(target.inner_ty_idx).kind === 'address')
+            return [line('nothing', '00', '', d.name), line('just', '', 'value:MsgAddressInt', d.name)].join('\n');
         if (target.kind !== 'union')
             return line('_', '', 'value:' + fieldType(d.target_ty_idx, String(d.name)), d.name);
         return unionLines(target, String(d.name));
@@ -464,6 +466,7 @@ export function tlbToABI(types: ReadonlyMap<string, TLBType>, lastTypeName?: str
     // Stack widths describe unboxed struct fields. A reference always takes one slot.
     const widths = new Map<string, number>();
     function width(name: string, active = new Set<string>()): number {
+        if (isNullableAddress(types.get(name)!)) return 1;
         const cached = widths.get(name);
         if (cached !== undefined) return cached;
         if (active.has(name)) fail(name + ': recursive inline stack layout');
@@ -482,10 +485,38 @@ export function tlbToABI(types: ReadonlyMap<string, TLBType>, lastTypeName?: str
         widths.set(name, result);
         return result;
     }
+    function isNullableAddress(t: TLBType): boolean {
+        const empty = t.constructors.find((c) => c.name === 'nothing');
+        const present = t.constructors.find((c) => c.name === 'just');
+        const value = present?.fields[0];
+        return (
+            t.constructors.length === 2 &&
+            t.constructors.every((c) => !c.parameters.length && !c.constraints.length && !c.abiConstants?.length) &&
+            empty?.tag.bitLen === 2 &&
+            BigInt(empty.tag.binary) === 0n &&
+            !empty.fields.length &&
+            present?.tag.bitLen === 0 &&
+            present.fields.length === 1 &&
+            value?.name === 'value' &&
+            !value.implicit &&
+            !value.subFields.length &&
+            value.fieldType.kind === 'TLBAddressType' &&
+            value.fieldType.name === 'MsgAddressInt'
+        );
+    }
     let nextId = 129;
     for (const t of types.values()) {
         if (t.isAnon) fail(t.name + ': anonymous type');
         declarationName(t.name);
+        if (isNullableAddress(t)) {
+            declarations.push({
+                kind: 'alias',
+                name: t.name,
+                ty_idx: intern(reference(t.name)),
+                target_ty_idx: intern({ kind: 'nullable', inner_ty_idx: intern({ kind: 'address' }) }),
+            });
+            continue;
+        }
         if (t.constructors.length === 1) {
             struct(t.name, t.constructors[0]);
             continue;

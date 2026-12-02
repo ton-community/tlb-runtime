@@ -52,3 +52,24 @@ it('reports a data error when a SnakeString continuation needs a fifth reference
     expect(encode('x'.repeat(127)).refs).toHaveLength(4);
     expect(() => encode('x'.repeat(128))).toThrow(TLBDataError);
 });
+
+it.each(['r:^Cell', 'x:uint8'])('rejects inline SnakeString before %s at compilation', (suffix) => {
+    expect(() => runtimeBy('_ s:SnakeString ' + suffix + ' = T;')).toThrow(/SnakeString.*last/);
+    const r = runtimeBy('_ s:^SnakeString ' + suffix + ' = T;');
+    for (const s of ['hi', 'x'.repeat(200)]) {
+        const data = suffix === 'r:^Cell' ? { kind: 'T', s, r: beginCell().endCell() } : { kind: 'T', s, x: 1 };
+        const wire = r.encodeCell(data);
+        expect(r.encodeCell(r.decodeCell(wire)).equals(wire)).toBe(true);
+    }
+});
+it('checks inline wrappers and reference groups at their own cell boundary', () => {
+    expect(() => runtimeBy('_ s:SnakeString = S; _ v:S r:^Cell = R;')).toThrow(/SnakeString.*last/);
+    expect(() => runtimeBy('_ ^[ s:SnakeString x:uint8 ] = R;')).toThrow(/SnakeString.*last/);
+    expect(() => runtimeBy('_ ^[ s:SnakeString ] x:uint8 = R;')).not.toThrow();
+});
+
+it('validates SnakeString after binding an inline type parameter', () => {
+    const box = '_ {X:Type} v:X = Box X; ';
+    expect(() => runtimeBy(box + '_ b:(Box SnakeString) n:uint8 = Root;')).toThrow(/SnakeString.*last/);
+    expect(() => runtimeBy(box + '_ b:(Box ^SnakeString) n:uint8 = Root;')).not.toThrow();
+});
