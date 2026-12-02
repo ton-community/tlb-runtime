@@ -5,7 +5,7 @@ import { crc32 } from '../utils';
 function fields(items: tlb.FieldDefinition[]): string {
     return items
         .map((field) => {
-            const prefix = 'name' in field && field.name ? field.name + ':' : '';
+            const prefix = 'name' in field && field.name && field.name !== '_' ? field.name + ':' : '';
             if (field instanceof tlb.FieldBuiltinDef) return prefix + field.type;
             if (field instanceof tlb.FieldAnonymousDef) return prefix + group(field);
             return prefix + expression(field.expr);

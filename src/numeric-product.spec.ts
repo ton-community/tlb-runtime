@@ -13,6 +13,14 @@ it('binds a numeric product in the parent scope', () => {
     expect(() => runtime.encodeCell({ ...value, s: { ...value.s, n: 5 } })).toThrow(TLBDataError);
 });
 
+it.each(['2 * (m + 1)', '(m + 1) * 2'])('uses the grouped width %s in both directions', (expression) => {
+    const r = runtimeBy(`_ {n:#} v:(## n) = Small n; _ m:(## 3) s:(Small (${expression})) = Box;`);
+    const value = { kind: 'Box', m: 2, s: { kind: 'Small', v: 9 } };
+    const wire = beginCell().storeUint(2, 3).storeUint(9, 6).endCell();
+    expect(r.encodeCell(value).equals(wire)).toBe(true);
+    expect(r.decodeCell(wire)).toEqual({ ...value, s: { ...value.s, n: 6 } });
+});
+
 it('solves both result arguments before reading the next field', () => {
     const r = runtimeBy('_ {n:#} {m:#} x:(## n) = Pair (n + m) (m + 1); _ x:(Pair 7 4) tail:uint8 = Wrapper;');
     const wire = beginCell().storeUint(10, 4).storeUint(85, 8).endCell();

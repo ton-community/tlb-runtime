@@ -1420,7 +1420,7 @@ __metadata:
     eslint: "npm:^9.39.2"
     jest: "npm:^30.2.0"
     prettier: "npm:^3.5.3"
-    tlb-parser-v2: "npm:@ton-community/tlb-parser@^0.2.1"
+    tlb-parser-v2: "npm:@ton-community/tlb-parser@^0.2.2"
     ts-jest: "npm:^29.4.6"
     ts-node: "npm:^10.9.2"
     typescript: "npm:^5.9.3"
@@ -6082,14 +6082,14 @@ __metadata:
   languageName: node
   linkType: hard
 
-"tlb-parser-v2@npm:@ton-community/tlb-parser@^0.2.1":
-  version: 0.2.1
-  resolution: "@ton-community/tlb-parser@npm:0.2.1"
+"tlb-parser-v2@npm:@ton-community/tlb-parser@^0.2.2":
+  version: 0.2.2
+  resolution: "@ton-community/tlb-parser@npm:0.2.2"
   dependencies:
     ohm-js: "npm:^v17.3.0"
   bin:
     tlb-parser: dist/cli.js
-  checksum: 10c0/6df5726486acdc04fd96cea3b3de0f00e589df5288a52cb271901a8823cbd3f360b6e17940b1c8e2f868bba0628425ba72079980dd1deeff2a436f406e356379
+  checksum: 10c0/e27c1d78768ab64a653dd497cf1640d0a7b346584787f3cf32b0056760ed92a8a930aed379fb923d1ae5783581a68e03cf6f4987dba27f4488b7b67ae6132c0a
   languageName: node
   linkType: hard
 
