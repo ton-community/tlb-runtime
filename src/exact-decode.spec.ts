@@ -1,6 +1,6 @@
-import { beginCell } from '@ton/core';
+import { beginCell, Dictionary } from '@ton/core';
 
-import { runtimeBy, TLBDataError, unwrap } from './index';
+import { DecodeLimitError, runtimeBy, TLBDataError, unwrap } from './index';
 
 const cell = beginCell().storeUint(42, 8).endCell();
 it('continues after partial matches within one type and between root types', () => {
@@ -19,10 +19,22 @@ it('continues after partial matches within one type and between root types', () 
 it('shares exact retries across root selection and constructor choices, then resets them', () => {
     const schema = 'short$_ x:uint4 = Value; full$_ x:uint8 = Value; _ x:uint4 = Other;';
     const runtime = runtimeBy(schema, { maxExactRetries: 1 });
-    expect(() => runtime.decodeCell(cell, { exact: true })).toThrow('Maximum exact decode retries');
+    expect(() => runtime.decodeCell(cell, { exact: true })).toThrow(DecodeLimitError);
     expect(runtime.decodeCell(cell, { rootType: 'Value', exact: true }).kind).toBe('Value_full');
     expect(runtime.decodeCell(cell).kind).toBe('Other');
     expect(runtimeBy(schema, { maxExactRetries: 2 }).decodeCell(cell, { exact: true }).kind).toBe('Value_full');
+});
+
+it('reads dictionary value alternatives without spending root retries', () => {
+    const runtime = runtimeBy('wide$_ a:uint16 = L; narrow$_ a:uint8 = L; _ d:(HashmapE 16 L) = R;', {
+        maxExactRetries: 0,
+    });
+    const dictionary = Dictionary.empty(Dictionary.Keys.Uint(16), Dictionary.Values.Uint(8));
+    dictionary.set(1, 42);
+    const wire = beginCell().storeDict(dictionary).endCell();
+    const exact = runtime.decodeCell(wire, { rootType: 'R', exact: true });
+    expect(Array.from(exact.d as Dictionary<number, unknown>)).toEqual([[1, { kind: 'L_narrow', a: 42 }]]);
+    expect(runtime.encodeCell(exact).equals(wire)).toBe(true);
 });
 
 it('checks only the root, preserves tie order and accepts numeric bindings', () => {
@@ -222,4 +234,12 @@ it('passes the root boundary to an active conditional inline value', () => {
     const runtime = runtimeBy('short$_ x:uint4 = V; full$_ x:uint8 = V; _ flag:(## 1) v:flag?V = Root;');
     const data = { kind: 'Root', flag: 1, v: { kind: 'V_full', x: 42 } };
     expect(runtime.decodeCell(runtime.encodeCell(data), { rootType: 'Root', exact: true })).toEqual(data);
+});
+
+it.each(['x:uint32', 'r:^Cell'])('preserves a nested tagged payload error for %s', (field) => {
+    const runtime = runtimeBy('known#ab ' + field + ' = Msg; wrap$_ child:Msg = Root; fallback$_ raw:uint24 = Root;');
+    const wire = beginCell().storeUint(0xab0102, 24).endCell();
+    for (const exact of [false, true]) {
+        expect(() => runtime.decodeCell(wire, { rootType: 'Root', exact })).toThrow(TLBDataError);
+    }
 });

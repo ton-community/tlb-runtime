@@ -19,7 +19,7 @@ import { readSnakeString, writeSnakeString } from './snake-string';
 import { type CellInput, decodeBits, stringToBits, toCell } from './common';
 import { MathExprEvaluator, safeExpressionNumber, UnboundVariableError } from './MathExprEvaluator';
 import { Result, unwrap } from './Result';
-import { TLBRuntimeError, TLBSchemaError, TLBDataError, UnknownKindError } from './errors';
+import { DecodeLimitError, TLBRuntimeError, TLBSchemaError, TLBDataError, UnknownKindError } from './errors';
 import {
     TLBMathExpr as _TLBMathExpr,
     TLBConstructorTag,
@@ -148,7 +148,7 @@ function canUseLegacyAnon0(leaf: TLBField, fields: TLBField[]): boolean {
 }
 
 class ConstructorMismatch extends TLBDataError {}
-class MatchedTagTailError extends TLBDataError {}
+class MatchedTagDataError extends TLBDataError {}
 class UnsupportedAddressError extends TLBDataError {}
 
 function readAddress(slice: Slice, name = 'MsgAddress') {
@@ -225,7 +225,6 @@ export interface DecodeCellOptions {
 }
 
 type DecodeFrame<T, R = Result<T>> = Generator<DecodeFrame<T>, R, Result<T>>;
-class DecodeLimitError extends TLBRuntimeError {}
 export interface TLBRuntimeConfig {
     autoText: boolean;
     /** Maximum cells per SnakeString, including its first cell. Unlimited by default. */
@@ -612,15 +611,15 @@ export class TLBRuntime<T = ParsedCell> {
             if (matchTags && tag.bitLen && !matchedTag) continue;
             // All tagged candidates precede the catch-all. Keep their payload error.
             if (!tag.bitLen && taggedPayloadFailed) break;
-            if (triedConstructor) this.countExactRetry();
+            if (triedConstructor && reservedRefs !== undefined) this.countExactRetry();
             triedConstructor = true;
             const prev = data.clone();
             const recordFailure = (error: Error) => {
-                if (error instanceof MatchedTagTailError) taggedPayloadFailed = true;
+                if (error instanceof MatchedTagDataError) taggedPayloadFailed = true;
                 // The constructor consumes its tag only after checking its result arguments.
                 if (matchedTag && prev.remainingBits < data.remainingBits) {
                     taggedPayloadFailed = true;
-                    if (error instanceof ConstructorMismatch) error = new TLBDataError(error.message, error);
+                    if (!(error instanceof MatchedTagDataError)) error = new MatchedTagDataError(error.message, error);
                 }
                 if (!(error instanceof ConstructorMismatch) || !lastError) lastError = error;
             };
@@ -637,7 +636,7 @@ export class TLBRuntime<T = ParsedCell> {
                 if (result.success) {
                     if (reservedRefs !== undefined && (prev.remainingBits || prev.remainingRefs !== reservedRefs)) {
                         if (matchedTag) taggedPayloadFailed = true;
-                        const TailError = matchedTag ? MatchedTagTailError : ConstructorMismatch;
+                        const TailError = matchedTag ? MatchedTagDataError : ConstructorMismatch;
                         partialMatch = new TailError(
                             `${type.name}: ${prev.remainingBits} bits and ${prev.remainingRefs} refs remaining`,
                         );
@@ -3132,7 +3131,7 @@ export class TLBRuntime<T = ParsedCell> {
                 );
                 if (!typeResult.success) {
                     if (
-                        typeResult.error instanceof MatchedTagTailError ||
+                        typeResult.error instanceof MatchedTagDataError ||
                         typeResult.error instanceof ConstructorMismatch ||
                         typeResult.error instanceof UnsupportedAddressError
                     )
