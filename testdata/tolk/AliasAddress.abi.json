@@ -1,0 +1,119 @@
+{
+    "abi_schema_version": "1.0",
+    "contract_name": "AliasAddress",
+    "unique_types": [
+        { "kind": "void" },
+        { "kind": "int" },
+        { "kind": "slice" },
+        { "kind": "cell" },
+        { "kind": "builder" },
+        { "kind": "bool" },
+        { "kind": "coins" },
+        { "kind": "address" },
+        { "kind": "intN", "n": 32 },
+        { "kind": "uintN", "n": 32 },
+        { "kind": "intN", "n": 64 },
+        { "kind": "uintN", "n": 64 },
+        { "kind": "StructRef", "struct_name": "Store" },
+        { "kind": "AliasRef", "alias_name": "Choice" },
+        { "kind": "AliasRef", "alias_name": "Again" },
+        { "kind": "AliasRef", "alias_name": "Wrapped" },
+        { "kind": "StructRef", "struct_name": "A" },
+        { "kind": "uintN", "n": 8 },
+        { "kind": "StructRef", "struct_name": "B" },
+        {
+            "kind": "union",
+            "variants": [
+                { "variant_ty_idx": 14, "prefix_num": 17, "prefix_len": 8, "stack_type_id": 129, "stack_width": 1 },
+                { "variant_ty_idx": 18, "prefix_num": 34, "prefix_len": 8, "stack_type_id": 130, "stack_width": 1 }
+            ],
+            "stack_width": 2
+        },
+        { "kind": "addressOpt" }
+    ],
+    "struct_instantiations": [],
+    "alias_instantiations": [],
+    "declarations": [
+        {
+            "kind": "struct",
+            "name": "A",
+            "ty_idx": 16,
+            "prefix": {
+                "prefix_num": 17,
+                "prefix_len": 8
+            },
+            "fields": [
+                {
+                    "name": "x",
+                    "ty_idx": 17
+                }
+            ]
+        },
+        {
+            "kind": "struct",
+            "name": "B",
+            "ty_idx": 18,
+            "prefix": {
+                "prefix_num": 34,
+                "prefix_len": 8
+            },
+            "fields": [
+                {
+                    "name": "y",
+                    "ty_idx": 17
+                }
+            ]
+        },
+        {
+            "kind": "alias",
+            "name": "Wrapped",
+            "ty_idx": 15,
+            "target_ty_idx": 16
+        },
+        {
+            "kind": "alias",
+            "name": "Again",
+            "ty_idx": 14,
+            "target_ty_idx": 15
+        },
+        {
+            "kind": "alias",
+            "name": "Choice",
+            "ty_idx": 13,
+            "target_ty_idx": 19
+        },
+        {
+            "kind": "struct",
+            "name": "Store",
+            "ty_idx": 12,
+            "fields": [
+                {
+                    "name": "choice",
+                    "ty_idx": 13
+                },
+                {
+                    "name": "owner",
+                    "ty_idx": 20
+                }
+            ]
+        }
+    ],
+    "storage": {
+        "storage_ty_idx": 12
+    },
+    "incoming_messages": [],
+    "incoming_external": [],
+    "outgoing_messages": [],
+    "emitted_events": [],
+    "get_methods": [
+        {
+            "tvm_method_id": 130038,
+            "name": "example",
+            "parameters": [],
+            "return_ty_idx": 3
+        }
+    ],
+    "thrown_errors": [],
+    "compiler_name": "tolk",
+    "compiler_version": "1.5.0"
+}
