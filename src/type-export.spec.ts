@@ -357,3 +357,12 @@ it('preserves the negative endpoint for signed decimal strings', () => {
     expect(accepts((1n << 39n) - 1n)).toBe(true);
     expect(accepts(1n << 39n)).toBe(false);
 });
+
+it('keeps the decimal pattern compact at the maximum cell width', () => {
+    const schema = runtimeBy('_ x:(## 1023) = Wide;').toJSONSchema();
+    const pattern = schema.definitions!.Wide.properties!.x.oneOf![0].pattern!;
+    expect(pattern.length).toBeLessThan(8000);
+    const validate = new Ajv().compile(schema);
+    expect(validate({ kind: 'Wide', x: String((1n << 1023n) - 1n) })).toBe(true);
+    expect(validate({ kind: 'Wide', x: String(1n << 1023n) })).toBe(false);
+});

@@ -32,16 +32,21 @@ export interface JSONSchemaObject {
 
 function decimalIntegerPattern(max: bigint): string {
     const digits = max.toString();
-    const alternatives = ['0', digits];
-    if (digits.length > 1) alternatives.push(`[1-9][0-9]{0,${digits.length - 2}}`);
-    for (let i = 0; i < digits.length; i++) {
+    // Factor the common prefix: an equal digit continues the comparison,
+    // a smaller one allows any remaining digits of the same width.
+    let equalWidth = '';
+    for (let i = digits.length - 1; i >= 0; i--) {
+        equalWidth = digits[i] + equalWidth;
         const lo = i === 0 ? 1 : 0;
         const hi = Number(digits[i]) - 1;
         if (hi < lo) continue;
-        const digit = hi === lo ? String(lo) : `[${lo}-${hi}]`;
-        alternatives.push(digits.slice(0, i) + digit + `[0-9]{${digits.length - i - 1}}`);
+        const smaller = hi === lo ? String(lo) : `[${lo}-${hi}]`;
+        const remaining = digits.length - i - 1;
+        const suffix = remaining > 0 ? `[0-9]{${remaining}}` : '';
+        equalWidth = `(?:${smaller}${suffix}|${equalWidth})`;
     }
-    return '(?:' + alternatives.join('|') + ')';
+    const shorter = digits.length > 1 ? `[1-9][0-9]{0,${digits.length - 2}}|` : '';
+    return `(?:0|${shorter}${equalWidth})`;
 }
 
 export function jsonSchema(graph: ResolvedTypeGraph, options: JSONSchemaOptions): JSONSchemaObject {
