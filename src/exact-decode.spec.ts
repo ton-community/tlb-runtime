@@ -16,6 +16,15 @@ it('continues after partial matches within one type and between root types', () 
     expect(runtime.deserialize(extra, { exact: true }).success).toBe(false);
 });
 
+it('shares exact retries across root selection and constructor choices, then resets them', () => {
+    const schema = 'short$_ x:uint4 = Value; full$_ x:uint8 = Value; _ x:uint4 = Other;';
+    const runtime = runtimeBy(schema, { maxExactRetries: 1 });
+    expect(() => runtime.decodeCell(cell, { exact: true })).toThrow('Maximum exact decode retries');
+    expect(runtime.decodeCell(cell, { rootType: 'Value', exact: true }).kind).toBe('Value_full');
+    expect(runtime.decodeCell(cell).kind).toBe('Other');
+    expect(runtimeBy(schema, { maxExactRetries: 2 }).decodeCell(cell, { exact: true }).kind).toBe('Value_full');
+});
+
 it('checks only the root, preserves tie order and accepts numeric bindings', () => {
     const nested = runtimeBy('_ x:uint4 = Short; _ nested:^Short = Parent;');
     expect(nested.decodeCell(beginCell().storeRef(cell).endCell(), { rootType: 'Parent', exact: true }).kind).toBe(

@@ -227,13 +227,15 @@ export interface DecodeCellOptions {
 }
 
 type DecodeFrame<T, R = Result<T>> = Generator<DecodeFrame<T>, R, Result<T>>;
-class DecodeDepthError extends TLBRuntimeError {}
+class DecodeLimitError extends TLBRuntimeError {}
 export interface TLBRuntimeConfig {
     autoText: boolean;
     /** Maximum cells per SnakeString, including its first cell. Unlimited by default. */
     maxSnakeDepth?: number;
     /** Maximum active named types when decoding, including inline wrappers. Defaults to 4096. */
     maxDecodeDepth?: number;
+    /** Maximum constructor retries across one exact decode. Defaults to 4096. */
+    maxExactRetries?: number;
 }
 
 // Runtime TL-B serialization/deserialization
@@ -244,6 +246,7 @@ export class TLBRuntime<T = ParsedCell> {
     /** Last result type declared by the schema compiler. */
     readonly lastTypeName?: string;
     private readonly resultArgs = new WeakMap<object, (number | undefined)[]>();
+    private exactRetriesLeft?: number;
     private activeDecodeFrames = 0;
     private constructor(
         readonly schema: string,
@@ -263,6 +266,11 @@ export class TLBRuntime<T = ParsedCell> {
             (!Number.isSafeInteger(config.maxDecodeDepth) || config.maxDecodeDepth < 1)
         )
             throw new TLBSchemaError('maxDecodeDepth must be a positive safe integer');
+        if (
+            config.maxExactRetries !== undefined &&
+            (!Number.isSafeInteger(config.maxExactRetries) || config.maxExactRetries < 0)
+        )
+            throw new TLBSchemaError('maxExactRetries must be a nonnegative safe integer');
         const compiled = compileSchema(nativeTLBBody(schema));
         this.typeMap = compiled.types;
         this.lastTypeName = compiled.lastTypeName;
@@ -392,12 +400,23 @@ export class TLBRuntime<T = ParsedCell> {
     }
 
     deserialize(data: CellInput, options: boolean | DecodeCellOptions = false): Result<T> {
+        const previous = this.exactRetriesLeft;
+        this.exactRetriesLeft =
+            typeof options === 'object' && options.exact ? (this.config.maxExactRetries ?? 4096) : undefined;
         try {
             return this.decodeRoot(data, options);
         } catch (error) {
-            if (error instanceof DecodeDepthError || error instanceof RangeError) return { success: false, error };
+            if (error instanceof DecodeLimitError || error instanceof RangeError) return { success: false, error };
             throw error;
+        } finally {
+            this.exactRetriesLeft = previous;
         }
+    }
+
+    private countExactRetry() {
+        if (this.exactRetriesLeft === undefined) return;
+        if (this.exactRetriesLeft === 0) throw new DecodeLimitError('Maximum exact decode retries exceeded');
+        this.exactRetriesLeft--;
     }
 
     private decodeRoot(data: CellInput, options: boolean | DecodeCellOptions): Result<T> {
@@ -431,10 +450,13 @@ export class TLBRuntime<T = ParsedCell> {
         }
 
         const names = new Set([this.lastTypeName, ...Array.from(this.typeMap.keys()).reverse()]);
+        let triedRoot = false;
         for (const name of names) {
             if (name === undefined) continue;
             const type = this.typeMap.get(name);
             if (!type || type.isAnon) continue;
+            if (triedRoot) this.countExactRetry();
+            triedRoot = true;
             const result = this.runDecode(
                 this.deserializeType(type, slice.clone(), [], undefined, undefined, exact ? 0 : undefined),
             );
@@ -471,7 +493,7 @@ export class TLBRuntime<T = ParsedCell> {
         try {
             return this.runDecode(this.deserializeType(type, slice, [], undefined, context));
         } catch (error) {
-            if (error instanceof DecodeDepthError || error instanceof RangeError) return { success: false, error };
+            if (error instanceof DecodeLimitError || error instanceof RangeError) return { success: false, error };
             throw error;
         }
     }
@@ -513,11 +535,11 @@ export class TLBRuntime<T = ParsedCell> {
         const initialDepth = this.activeDecodeFrames;
         try {
             this.activeDecodeFrames++;
-            if (this.activeDecodeFrames > limit) throw new DecodeDepthError(`Maximum decode depth (${limit}) exceeded`);
+            if (this.activeDecodeFrames > limit) throw new DecodeLimitError(`Maximum decode depth (${limit}) exceeded`);
             let step = first.next();
             while (!step.done) {
                 if (initialDepth + stack.length + 1 >= limit) {
-                    throw new DecodeDepthError(`Maximum decode depth (${limit}) exceeded`);
+                    throw new DecodeLimitError(`Maximum decode depth (${limit}) exceeded`);
                 }
                 stack.push(step.value);
                 this.activeDecodeFrames = initialDepth + stack.length + 1;
@@ -604,6 +626,7 @@ export class TLBRuntime<T = ParsedCell> {
         let partialMatch: ConstructorMismatch | undefined;
         let lastError: Error | undefined;
         let taggedPayloadFailed = false;
+        let triedConstructor = false;
         for (const constructor of constructorsToTry) {
             const tag = constructor.tag;
             const matchedTag =
@@ -613,6 +636,8 @@ export class TLBRuntime<T = ParsedCell> {
             if (matchTags && tag.bitLen && !matchedTag) continue;
             // All tagged candidates precede the catch-all. Keep their payload error.
             if (!tag.bitLen && taggedPayloadFailed) break;
+            if (triedConstructor) this.countExactRetry();
+            triedConstructor = true;
             const prev = data.clone();
             const recordFailure = (error: Error) => {
                 // The constructor consumes its tag only after checking its result arguments.
@@ -656,7 +681,7 @@ export class TLBRuntime<T = ParsedCell> {
                     recordFailure(result.error);
                 }
             } catch (e) {
-                if (e instanceof DecodeDepthError || e instanceof RangeError) throw e;
+                if (e instanceof DecodeLimitError || e instanceof RangeError) throw e;
                 // Try next constructor on failure
                 if (e instanceof Error) {
                     recordFailure(e);
