@@ -2,3 +2,4 @@
 .github
 package.json
 tsconfig.json
+/local-*.md
