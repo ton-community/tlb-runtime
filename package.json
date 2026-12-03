@@ -18,7 +18,6 @@
     "lint": "eslint . --max-warnings 0",
     "lint:fix": "eslint . --max-warnings 0 --fix",
     "test": "jest",
-    "test:tlbc": "npm run build && node scripts/check-tlbc.cjs",
     "test:watch": "jest --watch",
     "test:coverage": "jest --coverage",
     "prepublishOnly": "npm run clean && npm run build",

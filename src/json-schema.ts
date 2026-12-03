@@ -30,6 +30,20 @@ export interface JSONSchemaObject {
     'x-tlb-type'?: string;
 }
 
+function decimalIntegerPattern(max: bigint): string {
+    const digits = max.toString();
+    const alternatives = ['0', digits];
+    if (digits.length > 1) alternatives.push(`[1-9][0-9]{0,${digits.length - 2}}`);
+    for (let i = 0; i < digits.length; i++) {
+        const lo = i === 0 ? 1 : 0;
+        const hi = Number(digits[i]) - 1;
+        if (hi < lo) continue;
+        const digit = hi === lo ? String(lo) : `[${lo}-${hi}]`;
+        alternatives.push(digits.slice(0, i) + digit + `[0-9]{${digits.length - i - 1}}`);
+    }
+    return '(?:' + alternatives.join('|') + ')';
+}
+
 export function jsonSchema(graph: ResolvedTypeGraph, options: JSONSchemaOptions): JSONSchemaObject {
     const ref = (target: string) => ({ $ref: '#/definitions/' + target });
     function object(fields: ResolvedField[], kind?: string): JSONSchemaObject {
@@ -68,18 +82,32 @@ export function jsonSchema(graph: ResolvedTypeGraph, options: JSONSchemaOptions)
                     ...(Number.isSafeInteger(t.min) && { minimum: t.min }),
                     ...(Number.isSafeInteger(t.max) && { maximum: t.max }),
                 };
-            case 'bigint':
+            case 'bigint': {
+                const width = t.bitWidth;
+                // Decimal strings carry full precision; JSON numbers must also fit a safe JS integer.
+                const bounded = width !== undefined && width > 0 && width <= 1023;
+                const magnitude = bounded ? 1n << BigInt(width - Number(t.signed)) : undefined;
+                const min = t.signed ? -Number(magnitude ?? Number.MAX_SAFE_INTEGER) : 0;
+                const max = magnitude === undefined ? Number.MAX_SAFE_INTEGER : Number(magnitude - 1n);
+                let pattern = t.signed ? '^-?[0-9]+$' : '^[0-9]+$';
+                if (magnitude !== undefined) {
+                    const positive = decimalIntegerPattern(magnitude - 1n);
+                    pattern = t.signed
+                        ? `^(?:0*${positive}|-0*${decimalIntegerPattern(magnitude)})$`
+                        : `^0*${positive}$`;
+                }
                 return {
                     oneOf: [
-                        { type: 'string', pattern: t.signed ? '^-?[0-9]+$' : '^[0-9]+$' },
+                        { type: 'string', pattern },
                         {
                             type: 'integer',
-                            minimum: t.signed ? Number.MIN_SAFE_INTEGER : 0,
-                            maximum: Number.MAX_SAFE_INTEGER,
+                            minimum: Math.max(min, Number.MIN_SAFE_INTEGER),
+                            maximum: Math.min(max, Number.MAX_SAFE_INTEGER),
                         },
                     ],
                     'x-tlb-type': 'bigint',
                 };
+            }
             case 'boolean':
                 return t.value === undefined ? { type: 'boolean' } : { const: t.value };
             case 'string':
@@ -104,13 +132,20 @@ export function jsonSchema(graph: ResolvedTypeGraph, options: JSONSchemaOptions)
                 };
             case 'nullable':
                 return { oneOf: [field(t.inner), { type: 'null' }] };
-            case 'dictionary':
+            case 'dictionary': {
+                const maxKey =
+                    t.keyBits !== undefined && t.keyBits <= 1023 && t.keyBits >= 0
+                        ? (1n << BigInt(t.keyBits)) - 1n
+                        : undefined;
                 return {
                     type: 'object',
-                    propertyNames: { pattern: '^[0-9]+$' },
+                    propertyNames: {
+                        pattern: maxKey === undefined ? '^(0|[1-9][0-9]*)$' : `^${decimalIntegerPattern(maxKey)}$`,
+                    },
                     additionalProperties: field(t.value),
                     'x-tlb-type': 'Dictionary',
                 };
+            }
             case 'tuple':
                 return { type: 'array', 'x-tlb-type': 'VmStack' };
             case 'array':

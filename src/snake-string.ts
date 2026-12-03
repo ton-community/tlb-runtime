@@ -17,16 +17,21 @@ export function validateSnakeTails(types: ReadonlyMap<string, TLBType>): void {
         return known;
     }
 
-    function consumesTail(t: TLBFieldType, params: ReadonlySet<string>): boolean {
+    function consumesTail(t: TLBFieldType, params: ReadonlySet<string>, owner: string): boolean {
         if (t.kind === 'TLBNamedType') {
             if (t.name === 'SnakeString' || params.has(t.name)) return true;
             const target = types.get(t.name);
             if (!target) return false;
-            const tailArgs = t.arguments.flatMap((arg, i) => (consumesTail(arg, params) ? [i] : []));
+            const tailArgs = t.arguments.flatMap((arg, i) => (consumesTail(arg, params, owner) ? [i] : []));
             return layout(target, tailArgs).consumesTail;
         }
         if ('value' in t && typeof t.value === 'object') {
-            const inner = consumesTail(t.value, params);
+            if (t.kind === 'TLBMultipleType' && t.times.kind === 'TLBNumberExpr' && t.times.n === 0) return false;
+            const inner = consumesTail(t.value, params, owner);
+            if (inner && t.kind === 'TLBMultipleType' && !(t.times.kind === 'TLBNumberExpr' && t.times.n === 1))
+                throw new TLBSchemaError(
+                    owner + ': repeated inline SnakeString has no cell boundary; use ^SnakeString',
+                );
             return (
                 inner && (t.kind === 'TLBCondType' || t.kind === 'TLBConditionalType' || t.kind === 'TLBMultipleType')
             );
@@ -48,7 +53,7 @@ export function validateSnakeTails(types: ReadonlyMap<string, TLBType>): void {
             if (tail)
                 throw new TLBSchemaError(owner + ': inline SnakeString must be last in its cell; use ^SnakeString');
             if (f.subFields.length) check(f.subFields, owner, params);
-            else tail = consumesTail(t, params);
+            else tail = consumesTail(t, params, owner);
         }
         return tail;
     }

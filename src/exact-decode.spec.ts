@@ -208,3 +208,18 @@ it.each([0, 1])('reserves an active conditional reference with flag %i', (flag) 
     expect(data.x).toEqual({ kind: 'Inner_long', a: 0x1234 });
     expect(r.encodeCell(data).equals(cell)).toBe(true);
 });
+
+it.each([
+    ['_ raw:uint24 = Earlier; _ child:Msg = Root;', undefined],
+    ['wrap$_ child:Msg = Root; fallback$_ raw:uint24 = Root;', 'Root'],
+] as const)('reports trailing data behind a nested tag with %s', (suffix, rootType) => {
+    const runtime = runtimeBy('known#ab x:uint8 = Msg; ' + suffix);
+    const wire = beginCell().storeUint(0xab0102, 24).endCell();
+    expect(() => runtime.decodeCell(wire, { exact: true, rootType })).toThrow('Msg: 8 bits and 0 refs remaining');
+});
+
+it('passes the root boundary to an active conditional inline value', () => {
+    const runtime = runtimeBy('short$_ x:uint4 = V; full$_ x:uint8 = V; _ flag:(## 1) v:flag?V = Root;');
+    const data = { kind: 'Root', flag: 1, v: { kind: 'V_full', x: 42 } };
+    expect(runtime.decodeCell(runtime.encodeCell(data), { rootType: 'Root', exact: true })).toEqual(data);
+});

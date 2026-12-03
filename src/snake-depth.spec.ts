@@ -73,3 +73,18 @@ it('validates SnakeString after binding an inline type parameter', () => {
     expect(() => runtimeBy(box + '_ b:(Box SnakeString) n:uint8 = Root;')).toThrow(/SnakeString.*last/);
     expect(() => runtimeBy(box + '_ b:(Box ^SnakeString) n:uint8 = Root;')).not.toThrow();
 });
+
+it('rejects repeated inline SnakeString without a cell boundary', () => {
+    expect(() => runtimeBy('_ text:(2 * SnakeString) = Message;')).toThrow(
+        /repeated inline SnakeString.*\^SnakeString/,
+    );
+    expect(() => runtimeBy('_ text:(2 * ^SnakeString) = Message;')).not.toThrow();
+    expect(() => runtimeBy('_ text:SnakeString = Message;')).not.toThrow();
+});
+
+it('checks the inline tail inside a repeated wrapper', () => {
+    expect(() => runtimeBy('_ s:SnakeString = S; _ values:(2 * S) = Rows;')).toThrow(/repeated inline SnakeString/);
+    const runtime = runtimeBy('_ values:(2 * ^SnakeString) = Rows;');
+    const data = { kind: 'Rows', values: ['a', 'b'] };
+    expect(runtime.decodeCell(runtime.encodeCell(data))).toEqual(data);
+});

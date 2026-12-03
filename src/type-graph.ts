@@ -345,7 +345,7 @@ export function resolveTypeGraph(
             // deserializeConstructor promotes the x property of this legacy type to bigint.
             if (t.name === 'ExprType' && t.constructors.length === 1) {
                 const x = output.find((f) => f.name === 'x');
-                if (x) x.type = { kind: 'bigint', signed: true };
+                if (x?.type.kind === 'number') x.type = { kind: 'bigint', signed: true };
             }
             // The decoder exposes inferred natural numbers when it can determine their values.
             for (const v of ctor.variables) {

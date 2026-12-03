@@ -13,9 +13,6 @@ import {
     DictionaryKey,
 } from '@ton/core';
 
-import { nativeTLBBody } from './standard-tlb';
-import { abiRootTypes } from './abi-root';
-import { abiToTLB, tlbToABI, type TolkABI } from './tolk-abi';
 import { compileLegacySchema, legacyFieldName } from './legacySchema';
 import { Schema } from './schema';
 import { readSnakeString, writeSnakeString } from './snake-string';
@@ -151,6 +148,7 @@ function canUseLegacyAnon0(leaf: TLBField, fields: TLBField[]): boolean {
 }
 
 class ConstructorMismatch extends TLBDataError {}
+class MatchedTagTailError extends TLBDataError {}
 class UnsupportedAddressError extends TLBDataError {}
 
 function readAddress(slice: Slice, name = 'MsgAddress') {
@@ -271,7 +269,7 @@ export class TLBRuntime<T = ParsedCell> {
             (!Number.isSafeInteger(config.maxExactRetries) || config.maxExactRetries < 0)
         )
             throw new TLBSchemaError('maxExactRetries must be a nonnegative safe integer');
-        const compiled = compileSchema(nativeTLBBody(schema));
+        const compiled = compileSchema(schema);
         this.typeMap = compiled.types;
         this.lastTypeName = compiled.lastTypeName;
         (config as Partial<TLBRuntimeConfig>).autoText = config.autoText ?? true;
@@ -288,17 +286,11 @@ export class TLBRuntime<T = ParsedCell> {
         }
     }
 
-    static from<T = ParsedCell>(
-        schema: string | TolkABI,
-        config: Partial<TLBRuntimeConfig> = {},
-    ): Result<TLBRuntime<T>> {
+    static from<T = ParsedCell>(schema: string, config: Partial<TLBRuntimeConfig> = {}): Result<TLBRuntime<T>> {
         return TLBRuntime.create(schema, config, compileLegacySchema);
     }
 
-    static compile<T = TypedCell>(
-        schema: string | TolkABI,
-        config: Partial<TLBRuntimeConfig> = {},
-    ): Result<TLBRuntime<T>> {
+    static compile<T = TypedCell>(schema: string, config: Partial<TLBRuntimeConfig> = {}): Result<TLBRuntime<T>> {
         return TLBRuntime.create(schema, config);
     }
 
@@ -309,33 +301,17 @@ export class TLBRuntime<T = ParsedCell> {
         return result.value;
     }
 
-    private sourceABI?: TolkABI;
-
     toTLB(): string {
         return this.schema;
     }
 
-    toTolkABI(options: { rootType?: string } = {}): TolkABI {
-        if (options.rootType !== undefined)
-            return tlbToABI(abiRootTypes(this.typeMap, options.rootType), options.rootType);
-        return this.sourceABI ? structuredClone(this.sourceABI) : tlbToABI(this.typeMap, this.lastTypeName);
-    }
-
     private static create<T>(
-        schema: string | TolkABI,
+        schema: string,
         config: Partial<TLBRuntimeConfig>,
         compileSchema?: (code: string) => { types: ReadonlyMap<string, TLBType>; lastTypeName: string | undefined },
     ): Result<TLBRuntime<T>> {
         try {
-            const input =
-                typeof schema === 'string' && schema.trimStart().startsWith('{') ? JSON.parse(schema) : schema;
-            const abi = typeof input === 'string' ? undefined : structuredClone(input);
-            const runtime = new TLBRuntime<T>(
-                typeof input === 'string' ? input : abiToTLB(abi),
-                config,
-                typeof input === 'string' ? compileSchema : undefined,
-            );
-            runtime.sourceABI = abi;
+            const runtime = new TLBRuntime<T>(schema, config, compileSchema);
             return { success: true, value: runtime };
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : 'Failed to convert schema';
@@ -353,8 +329,8 @@ export class TLBRuntime<T = ParsedCell> {
         return this.getTypes();
     }
 
-    changeSchema(schema: string | TolkABI): Result<TLBRuntime<T>> {
-        if (!this.sourceABI && this.schema === schema) {
+    changeSchema(schema: string): Result<TLBRuntime<T>> {
+        if (this.schema === schema) {
             return {
                 success: true,
                 value: this,
@@ -623,7 +599,7 @@ export class TLBRuntime<T = ParsedCell> {
         ];
         const matchTags = type.constructors.length > 1;
 
-        let partialMatch: ConstructorMismatch | undefined;
+        let partialMatch: TLBDataError | undefined;
         let lastError: Error | undefined;
         let taggedPayloadFailed = false;
         let triedConstructor = false;
@@ -640,6 +616,7 @@ export class TLBRuntime<T = ParsedCell> {
             triedConstructor = true;
             const prev = data.clone();
             const recordFailure = (error: Error) => {
+                if (error instanceof MatchedTagTailError) taggedPayloadFailed = true;
                 // The constructor consumes its tag only after checking its result arguments.
                 if (matchedTag && prev.remainingBits < data.remainingBits) {
                     taggedPayloadFailed = true;
@@ -660,7 +637,8 @@ export class TLBRuntime<T = ParsedCell> {
                 if (result.success) {
                     if (reservedRefs !== undefined && (prev.remainingBits || prev.remainingRefs !== reservedRefs)) {
                         if (matchedTag) taggedPayloadFailed = true;
-                        partialMatch = new ConstructorMismatch(
+                        const TailError = matchedTag ? MatchedTagTailError : ConstructorMismatch;
+                        partialMatch = new TailError(
                             `${type.name}: ${prev.remainingBits} bits and ${prev.remainingRefs} refs remaining`,
                         );
                         continue;
@@ -3154,6 +3132,7 @@ export class TLBRuntime<T = ParsedCell> {
                 );
                 if (!typeResult.success) {
                     if (
+                        typeResult.error instanceof MatchedTagTailError ||
                         typeResult.error instanceof ConstructorMismatch ||
                         typeResult.error instanceof UnsupportedAddressError
                     )
@@ -3350,6 +3329,7 @@ export class TLBRuntime<T = ParsedCell> {
                         ctxConstructor,
                         ctxArgs,
                         context,
+                        reservedRefs,
                     );
                 }
                 return undefined;
@@ -4957,19 +4937,12 @@ export class TLBRuntime<T = ParsedCell> {
 }
 
 // Export a simple API for users
-export function runtimeBySchema<T = TypedCell>(schema: string | TolkABI): TLBRuntime<T> {
+export function runtimeBySchema<T = TypedCell>(schema: string): TLBRuntime<T> {
     return unwrap(TLBRuntime.compile(schema));
 }
 
-export function runtimeBy<T = TypedCell>(
-    schema: string | Cell | TolkABI,
-    config?: Partial<TLBRuntimeConfig>,
-): TLBRuntime<T> {
-    if (
-        schema instanceof Cell ||
-        (typeof schema === 'object' && schema !== null && typeof schema.beginParse === 'function')
-    )
-        throw new TLBSchemaError('Expected TL-B text or a Tolk ABI; pass cells to decodeCell');
+export function runtimeBy<T = TypedCell>(schema: string | Cell, config?: Partial<TLBRuntimeConfig>): TLBRuntime<T> {
+    if (typeof schema !== 'string') throw new TLBSchemaError('Expected TL-B text; pass cells to decodeCell');
     return unwrap(TLBRuntime.compile<T>(schema, config));
 }
 

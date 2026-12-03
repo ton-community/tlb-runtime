@@ -317,3 +317,43 @@ it('accepts overlapping decoded shapes when both constructors overwrite kind', (
     }
     expect(validate({ kind: 7 })).toBe(false);
 });
+
+it('keeps ExprType fields aligned with the decoder', () => {
+    const r = runtimeBy('_ x:Bool = ExprType;');
+    const cell = beginCell().storeBit(1).endCell();
+    const data = r.decodeCell(cell);
+    expect(data).toEqual({ kind: 'ExprType', x: true });
+    expect(new Ajv().validate(r.toJSONSchema(), data)).toBe(true);
+    expect(r.toTypeScript()).toContain('x: boolean;');
+});
+
+it('exports static uint and dictionary key bounds to JSON Schema', () => {
+    const r = runtimeBy(TLBLib.HashmapE + '_ x:uint40 values:(HashmapE 8 uint8) = Bounds;');
+    const schema = r.toJSONSchema();
+    const validate = new Ajv().compile(schema);
+    expect(validate({ kind: 'Bounds', x: 2 ** 40 - 1, values: { '255': 1 } })).toBe(true);
+    expect(validate({ kind: 'Bounds', x: '1099511627775', values: { '255': 1 } })).toBe(true);
+    expect(validate({ kind: 'Bounds', x: 2 ** 40, values: {} })).toBe(false);
+    expect(validate({ kind: 'Bounds', x: '1099511627776', values: {} })).toBe(false);
+    expect(validate({ kind: 'Bounds', x: 1, values: { '256': 1 } })).toBe(false);
+    expect(validate({ kind: 'Bounds', x: 1, values: { '0001': 1 } })).toBe(false);
+});
+
+it.each([
+    ['bits8', 'A', 'string'],
+    ['^Cell', beginCell().endCell(), 'Cell'],
+] as const)('preserves the decoded ExprType.x representation for %s', (type, x, tsType) => {
+    const runtime = runtimeBy('_ x:' + type + ' = ExprType;');
+    const data = runtime.decodeCell(runtime.encodeCell({ kind: 'ExprType', x }));
+    expect(new Ajv().validate(runtime.toJSONSchema(), JSON.parse(JSON.stringify(data, replacer)))).toBe(true);
+    expect(runtime.toTypeScript()).toContain(tsType);
+});
+
+it('preserves the negative endpoint for signed decimal strings', () => {
+    const validate = new Ajv().compile(runtimeBy('_ x:int40 = Bounds;').toJSONSchema());
+    const accepts = (x: bigint) => validate({ kind: 'Bounds', x: String(x) });
+    expect(accepts(-(1n << 39n))).toBe(true);
+    expect(accepts(-(1n << 39n) - 1n)).toBe(false);
+    expect(accepts((1n << 39n) - 1n)).toBe(true);
+    expect(accepts(1n << 39n)).toBe(false);
+});
