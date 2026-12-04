@@ -243,3 +243,20 @@ it.each(['x:uint32', 'r:^Cell'])('preserves a nested tagged payload error for %s
         expect(() => runtime.decodeCell(wire, { rootType: 'Root', exact })).toThrow(TLBDataError);
     }
 });
+
+it('allows an exact fallback when only the enclosing tagless layout leaves a tail', () => {
+    const child = 'known#ab x:uint8 = Msg; ';
+    const wire = beginCell().storeUint(0xab010203, 32).endCell();
+    const wrapped = runtimeBy(child + 'wrap$_ child:Msg tail:uint8 = Root; fallback$_ raw:uint32 = Root;');
+    expect(wrapped.decodeCell(wire, { rootType: 'Root', exact: true }).kind).toBe('Root_fallback');
+
+    const inferred = runtimeBy(child + '_ raw:uint32 = Earlier; _ child:Msg tail:uint8 = Root;');
+    expect(inferred.decodeCell(wire, { exact: true }).kind).toBe('Earlier');
+});
+
+it.each([1, 2])('passes the exact boundary to the last of %i inline elements', (count) => {
+    const runtime = runtimeBy(`short$_ x:uint4 = V; full$_ x:uint8 = V; _ v:(${count} * V) ref:^Cell = Root;`);
+    const v = [...Array(count - 1).fill({ kind: 'V_short', x: 7 }), { kind: 'V_full', x: 42 }];
+    const data = { kind: 'Root', v, ref: beginCell().endCell() };
+    expect(runtime.decodeCell(runtime.encodeCell(data), { rootType: 'Root', exact: true })).toEqual(data);
+});

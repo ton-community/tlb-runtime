@@ -3312,6 +3312,7 @@ export class TLBRuntime<T = ParsedCell> {
                             ctxConstructor,
                             ctxArgs,
                             context,
+                            i + 1 === times ? reservedRefs : undefined,
                         ),
                     );
                 }
