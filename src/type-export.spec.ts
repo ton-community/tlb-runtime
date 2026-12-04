@@ -366,3 +366,18 @@ it('keeps the decimal pattern compact at the maximum cell width', () => {
     expect(validate({ kind: 'Wide', x: String((1n << 1023n) - 1n) })).toBe(true);
     expect(validate({ kind: 'Wide', x: String(1n << 1023n) })).toBe(false);
 });
+
+it.each([
+    ['uint8', 0, 255],
+    ['int8', -128, 127],
+    ['(#<= 10)', 0, 10],
+] as const)('retains the %s range when ExprType.x is promoted to bigint', (field, min, max) => {
+    const runtime = runtimeBy('_ x:' + field + ' = ExprType;');
+    const validate = new Ajv().compile(runtime.toJSONSchema());
+    for (const n of [min - 1, min, max, max + 1]) {
+        for (const x of [n, String(n)]) {
+            expect(validate({ kind: 'ExprType', x })).toBe(n >= min && n <= max);
+        }
+    }
+    expect(runtime.toTypeScript()).toContain('x: bigint;');
+});

@@ -11,7 +11,7 @@ export interface TypeExportOptions {
 
 export type ResolvedFieldType =
     | { kind: 'number'; min?: number; max?: number }
-    | { kind: 'bigint'; signed: boolean; bitWidth?: number }
+    | { kind: 'bigint'; signed: boolean; bitWidth?: number; min?: number; max?: number }
     | { kind: 'boolean'; value?: boolean }
     | { kind: 'string' | 'cell' | 'unknown' | 'tuple' }
     | { kind: 'bits'; bitLength?: number; autoText: boolean }
@@ -282,7 +282,9 @@ export function resolveTypeGraph(
                     case 'TLBNumberType': {
                         const width = nat(f.bits);
                         if (width === undefined)
-                            return f.maxBits !== undefined && f.maxBits <= 32 ? { kind: 'number' } : unknown;
+                            return f.maxBits !== undefined && f.maxBits <= 32
+                                ? { kind: 'number', min: f.signed ? undefined : 0 }
+                                : unknown;
                         if (width > 32 && !(f.maxBits !== undefined && f.maxBits <= 32))
                             return { kind: 'bigint', signed: f.signed, bitWidth: width };
                         const size = f.signed && width ? 2 ** (width - 1) : 2 ** width;
@@ -345,7 +347,10 @@ export function resolveTypeGraph(
             // deserializeConstructor promotes the x property of this legacy type to bigint.
             if (t.name === 'ExprType' && t.constructors.length === 1) {
                 const x = output.find((f) => f.name === 'x');
-                if (x?.type.kind === 'number') x.type = { kind: 'bigint', signed: true };
+                if (x?.type.kind === 'number') {
+                    const { min, max } = x.type;
+                    x.type = { kind: 'bigint', signed: min === undefined || min < 0, min, max };
+                }
             }
             // The decoder exposes inferred natural numbers when it can determine their values.
             for (const v of ctor.variables) {

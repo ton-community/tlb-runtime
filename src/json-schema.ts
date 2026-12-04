@@ -92,22 +92,23 @@ export function jsonSchema(graph: ResolvedTypeGraph, options: JSONSchemaOptions)
                 // Decimal strings carry full precision; JSON numbers must also fit a safe JS integer.
                 const bounded = width !== undefined && width > 0 && width <= 1023;
                 const magnitude = bounded ? 1n << BigInt(width - Number(t.signed)) : undefined;
-                const min = t.signed ? -Number(magnitude ?? Number.MAX_SAFE_INTEGER) : 0;
-                const max = magnitude === undefined ? Number.MAX_SAFE_INTEGER : Number(magnitude - 1n);
-                let pattern = t.signed ? '^-?[0-9]+$' : '^[0-9]+$';
-                if (magnitude !== undefined) {
-                    const positive = decimalIntegerPattern(magnitude - 1n);
-                    pattern = t.signed
-                        ? `^(?:0*${positive}|-0*${decimalIntegerPattern(magnitude)})$`
-                        : `^0*${positive}$`;
-                }
+                const min =
+                    t.min !== undefined ? BigInt(t.min) : t.signed && magnitude !== undefined ? -magnitude : undefined;
+                const max = t.max !== undefined ? BigInt(t.max) : magnitude === undefined ? undefined : magnitude - 1n;
+                if (max !== undefined && max < 0n && !t.signed) return { not: {} };
+                const positive = max === undefined ? '[0-9]+' : '0*' + decimalIntegerPattern(max);
+                const negative = min === undefined ? '[0-9]+' : '0*' + decimalIntegerPattern(-min);
+                const pattern = t.signed ? `^(?:${positive}|-${negative})$` : `^${positive}$`;
                 return {
                     oneOf: [
                         { type: 'string', pattern },
                         {
                             type: 'integer',
-                            minimum: Math.max(min, Number.MIN_SAFE_INTEGER),
-                            maximum: Math.min(max, Number.MAX_SAFE_INTEGER),
+                            minimum: Math.max(
+                                Number(min ?? (t.signed ? Number.MIN_SAFE_INTEGER : 0)),
+                                Number.MIN_SAFE_INTEGER,
+                            ),
+                            maximum: Math.min(Number(max ?? Number.MAX_SAFE_INTEGER), Number.MAX_SAFE_INTEGER),
                         },
                     ],
                     'x-tlb-type': 'bigint',
