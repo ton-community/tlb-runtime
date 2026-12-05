@@ -129,6 +129,31 @@ interface Argument {
     nat?: number;
 }
 const unknown: ResolvedFieldType = { kind: 'unknown' };
+
+function varUintRange(prefixBits: number | undefined, byteLimit?: number): ResolvedFieldType {
+    const type = { kind: 'bigint', signed: false } as const;
+    if (prefixBits === undefined) return type;
+    // Legacy VarUInteger limits the length by its prefix alone. Both layouts must fit one cell.
+    const bytes = Math.min((byteLimit ?? 2 ** prefixBits) - 1, Math.floor((1023 - prefixBits) / 8));
+    if (bytes <= 0) return { ...type, max: bytes < 0 ? -1 : 0 };
+    return { ...type, bitWidth: bytes * 8 };
+}
+
+function hasStandardVarUintLayout(type: TLBType | undefined): boolean {
+    if (type?.constructors.length !== 1) return false;
+    const ctor = type.constructors[0];
+    const len = ctor.fields.find((f) => f.name === 'len')?.fieldType;
+    const value = ctor.fields.find((f) => f.name === 'value')?.fieldType;
+    return (
+        len?.kind === 'TLBNumberType' &&
+        len.upperBound !== undefined &&
+        expr(len.upperBound) === `(${ctor.parameters[0]?.variable.name} - 1)` &&
+        value?.kind === 'TLBNumberType' &&
+        !value.signed &&
+        ['(len * 8)', '(8 * len)'].includes(expr(value.bits))
+    );
+}
+
 const reserved = new Set(
     (
         'Address BitString Cell Dictionary ExternalAddress TupleItem Array Promise Record ' +
@@ -246,6 +271,11 @@ export function resolveTypeGraph(
                                 variant:
                                     f.name === 'MsgAddressInt' ? 'int' : f.name === 'MsgAddressExt' ? 'ext' : 'any',
                             };
+                        if (f.name === 'VarUInteger' && hasStandardVarUintLayout(source.get(f.name))) {
+                            const limit = f.arguments[0] && argument(f.arguments[0], true).nat;
+                            if (limit !== undefined)
+                                return varUintRange(MathExprEvaluator.calculateBitsForLessThan(limit), limit);
+                        }
                         if (['VarInteger', 'VarUInteger', 'Grams'].includes(f.name))
                             return { kind: 'bigint', signed: f.name === 'VarInteger' };
                         if (f.name === 'HashmapE' && f.arguments.length === 2) {
@@ -299,8 +329,10 @@ export function resolveTypeGraph(
                     case 'TLBBitsType':
                         return { kind: 'bits', bitLength: nat(f.bits), autoText };
                     case 'TLBCoinsType':
+                        return { kind: 'bigint', signed: false, bitWidth: 120 };
                     case 'TLBVarIntegerType':
-                        return { kind: 'bigint', signed: f.kind === 'TLBVarIntegerType' && f.signed };
+                        if (f.signed) return { kind: 'bigint', signed: true };
+                        return varUintRange(nat(f.n), f.upperBound && nat(f.upperBound));
                     case 'TLBCellType':
                         return { kind: 'cell' };
                     case 'TLBAddressType':
