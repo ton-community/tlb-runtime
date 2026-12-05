@@ -95,6 +95,7 @@ it.each([
         8,
     ],
     [[{ name: 'A', value: '0' }], 257],
+    [[{ name: 'A', value: '256' }], 8],
 ] as const)('rejects invalid enum members %j or unsigned width %i', (members, n) => {
     const abi = fixture();
     const decl = abi.declarations.find((d) => d.kind === 'enum')!;
@@ -116,9 +117,15 @@ it.each(['Any', 'VarInteger'])('rejects a declaration shadowing built-in %s', (n
     expect(() => abiToTLB(recordABI({ kind: 'bool' }, name))).toThrow(TLBSchemaError);
 });
 
-it('rejects a physical field shadowing an implicit constant at import', () => {
+it.each([1, 2 ** 32])('rejects an experimental TL-B implicit constant (%i)', (value) => {
     const abi = recordABI({ kind: 'bool' });
-    abi.declarations[0].tlb_implicit_constants = [{ name: 'value', value: 1 }];
+    abi.declarations[0].tlb_implicit_constants = [{ name: 'n', value }];
+    expect(() => abiToTLB(abi)).toThrow(/tlb_implicit_constants/);
+});
+
+it('rejects duplicate physical fields', () => {
+    const abi = recordABI({ kind: 'bool' });
+    abi.declarations[0].fields = Array(2).fill({ name: 'value', ty_idx: 1 });
     expect(() => abiToTLB(abi)).toThrow(/duplicate field value/);
 });
 
@@ -151,4 +158,134 @@ it('uses addr_none and the internal address itself for Tolk address?', () => {
         const data = r.decodeCell(cell, { rootType: 'Record', exact: true });
         expect(r.encodeCell(data).equals(cell)).toBe(true);
     }
+});
+
+it('reports a compiler ABI with empty root metadata', () => {
+    const abi = fixture();
+    abi.storage = {};
+    abi.incoming_messages = [];
+    expect(() => abiToTLB(abi)).toThrow(
+        new TLBSchemaError('Tolk ABI: no serialized roots (storage, messages or events)'),
+    );
+});
+
+it.each([
+    { kind: 'nullable', inner_ty_idx: 0 },
+    { kind: 'addressOpt' },
+    {
+        kind: 'union',
+        variants: [
+            { variant_ty_idx: 0, prefix_num: 0, prefix_len: 1 },
+            { variant_ty_idx: 0, prefix_num: 1, prefix_len: 1 },
+        ],
+    },
+])('keeps decoded storage data when an earlier message uses the same $kind', (field) => {
+    const abi = recordABI(field, 'Storage');
+    abi.storage = { storage_ty_idx: 2 };
+    const builder = beginCell().storeBit(0);
+    if (field.kind === 'addressOpt') builder.storeBit(0);
+    if (field.kind === 'union') builder.storeUint(42, 8);
+    const cell = builder.endCell();
+    const decode = () => runtimeBy(abiToTLB(abi)).decodeCell(cell, { rootType: 'Storage', exact: true });
+    const before = decode();
+    abi.unique_types.push({ kind: 'StructRef', struct_name: 'Notify' });
+    abi.declarations.unshift({ name: 'Notify', kind: 'struct', ty_idx: 3, fields: [{ name: 'attached', ty_idx: 1 }] });
+    abi.outgoing_messages = [{ body_ty_idx: 3 }];
+    expect(decode()).toEqual(before);
+});
+
+it.each([{ kind: 'addressOpt' }, { kind: 'nullable', inner_ty_idx: 0 }])(
+    'decodes an Owner alias to $kind without an extra wrapper',
+    (target) => {
+        const abi: TolkABI = {
+            abi_schema_version: '1.0',
+            contract_name: '',
+            unique_types: [{ kind: 'address' }, target, { kind: 'AliasRef', alias_name: 'Owner' }],
+            declarations: [{ kind: 'alias', name: 'Owner', ty_idx: 2, target_ty_idx: 1 }],
+        };
+        const r = runtimeBy(abiToTLB(abi));
+        for (const address of [null, new Address(0, Buffer.alloc(32, 7))]) {
+            const cell = beginCell().storeAddress(address).endCell();
+            const data = r.decodeCell(cell, { rootType: 'Owner', exact: true });
+            expect(data.kind).toBe(address ? 'Owner_just' : 'Owner_nothing');
+            expect(r.encodeCell(data).equals(cell)).toBe(true);
+        }
+    },
+);
+
+it('accepts the Grams amount layout and rejects a different width', () => {
+    const abi = recordABI({ kind: 'varuintN', n: 16 }, 'Grams');
+    abi.declarations[0].fields = [{ name: 'amount', ty_idx: 1 }];
+    expect(abiToTLB(abi)).toContain('amount:(VarUInteger 16) = Grams;');
+    abi.unique_types[1].n = 32;
+    expect(() => abiToTLB(abi)).toThrow(/Grams: expected amount/);
+});
+
+it('requires both one-bit Bool constructors', () => {
+    const abi: TolkABI = {
+        abi_schema_version: '1.0',
+        contract_name: '',
+        unique_types: [
+            { kind: 'AliasRef', alias_name: 'Bool' },
+            {
+                kind: 'union',
+                variants: [
+                    { variant_ty_idx: 2, prefix_num: 0, prefix_len: 1 },
+                    { variant_ty_idx: 3, prefix_num: 1, prefix_len: 1 },
+                ],
+            },
+            { kind: 'StructRef', struct_name: 'Bool_bool_false' },
+            { kind: 'StructRef', struct_name: 'Bool_bool_true' },
+        ],
+        declarations: [
+            { kind: 'alias', name: 'Bool', ty_idx: 0, target_ty_idx: 1 },
+            { kind: 'struct', name: 'Bool_bool_false', ty_idx: 2, fields: [] },
+            { kind: 'struct', name: 'Bool_bool_true', ty_idx: 3, fields: [] },
+        ],
+    };
+    expect(abiToTLB(abi)).toContain('bool_true$1 = Bool;');
+    abi.unique_types[1].variants = [{ variant_ty_idx: 2, prefix_num: 0, prefix_len: 1 }];
+    expect(() => abiToTLB(abi)).toThrow(/Bool: expected false and true/);
+});
+
+it('rejects an instantiation whose template is missing or uses a custom serializer', () => {
+    const abi = fixture();
+    const template = abi.declarations.find((d) => d.name === 'Box')!;
+    template.custom_pack_unpack = { pack_to_builder: true };
+    expect(() => abiToTLB(abi)).toThrow(/Box: custom serialization/);
+    abi.declarations = abi.declarations.filter((d) => d !== template);
+    expect(() => abiToTLB(abi)).toThrow(/missing template/);
+});
+
+it('uses address tags for a nullable chain of named aliases', () => {
+    const abi = recordABI({ kind: 'nullable', inner_ty_idx: 4 });
+    abi.unique_types[0] = { kind: 'address' };
+    for (const [i, name] of ['First', 'Second'].entries()) {
+        abi.unique_types.push({ kind: 'AliasRef', alias_name: name });
+        abi.declarations.push({ kind: 'alias', name, ty_idx: 3 + i, target_ty_idx: i === 0 ? 0 : 3 });
+    }
+    const runtime = runtimeBy(abiToTLB(abi));
+    for (const address of [null, new Address(0, Buffer.alloc(32, 7))]) {
+        const cell = beginCell().storeAddress(address).endCell();
+        const value = runtime.decodeCell(cell, { rootType: 'Record', exact: true });
+        expect(runtime.encodeCell(value).equals(cell)).toBe(true);
+    }
+});
+
+it('keeps distinct anonymous unions with the same variants but different tag widths', () => {
+    const union = (width: number) => ({
+        kind: 'union',
+        variants: [0, 1].map((bit) => ({ variant_ty_idx: 0, prefix_num: bit, prefix_len: width })),
+    });
+    const abi = recordABI(union(1));
+    abi.unique_types.push(union(2));
+    abi.declarations[0].fields = [
+        { name: 'a', ty_idx: 1 },
+        { name: 'b', ty_idx: 3 },
+    ];
+    const runtime = runtimeBy(abiToTLB(abi));
+    const cell = beginCell().storeBit(0).storeUint(42, 8).storeUint(0, 2).storeUint(42, 8).endCell();
+    const data = runtime.decodeCell(cell, { rootType: 'Record', exact: true });
+    expect(data.a).not.toEqual(data.b);
+    expect(runtime.encodeCell(data).equals(cell)).toBe(true);
 });

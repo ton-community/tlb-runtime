@@ -1,3 +1,5 @@
+import { sha256_sync } from '@ton/crypto';
+
 import { standaloneTLB } from './standard-tlb';
 import { TLBSchemaError } from './errors';
 /** Tolk compiler ABI v1. Indices in fields and declarations address unique_types. */
@@ -125,6 +127,7 @@ function serializedRoots(abi: TolkABI): Map<unknown, string> | undefined {
             if (!roots.has(message.body_ty_idx)) roots.set(message.body_ty_idx, name + (i + 1));
         }
     }
+    if (!roots.size) fail('no serialized roots (storage, messages or events)');
     return roots;
 }
 
@@ -254,6 +257,23 @@ export function abiToTLB(abi: TolkABI): string {
     }
     const helpers = new Map<number, string>();
     const helperLines: string[] = [];
+    const helperNames = new Map<string, string>();
+    function helper(index: number, shape: string, base: string, emit: (name: string) => string[]): string {
+        const existing = helperNames.get(shape);
+        const name = existing ?? allocateName(base);
+        helpers.set(index, name);
+        if (!existing) {
+            helperNames.set(shape, name);
+            helperLines.push(...emit(name));
+        }
+        return name;
+    }
+    function optionalLines(name: string, value: string, address: boolean): string[] {
+        return [
+            line('nothing', address ? '00' : '0', '', name),
+            line('just', address ? '' : '1', 'value:' + value, name),
+        ];
+    }
     function fieldType(i: unknown, path: string, seen = new Set<Node>()): string {
         const t = type(i);
         if (seen.has(t)) fail(path + ': cyclic inline type expression');
@@ -261,8 +281,14 @@ export function abiToTLB(abi: TolkABI): string {
             const idx = i as number;
             const known = helpers.get(idx);
             if (known) return known;
-            const name = allocateName('TolkValue' + path.replace(/[^A-Za-z0-9]/g, 'X'));
-            helpers.set(idx, name);
+            const child = (index: unknown) => fieldType(index, path, new Set(seen).add(t));
+            if (t.kind === 'union') {
+                const variants = list(t.variants, path).map((v) => [prefix(v, path), child(v.variant_ty_idx)]);
+                const shape = JSON.stringify(variants);
+                return helper(idx, shape, 'TolkUnion' + sha256_sync(shape).toString('hex'), (name) =>
+                    unionLines(t, name),
+                );
+            }
             let inner = t.kind === 'nullable' ? type(t.inner_ty_idx) : undefined;
             const aliases = new Set<Node>();
             while (inner?.kind === 'AliasRef') {
@@ -273,23 +299,14 @@ export function abiToTLB(abi: TolkABI): string {
                 inner = type(alias.target_ty_idx);
             }
             const optionalAddress = t.kind === 'addressOpt' || inner?.kind === 'address';
-            helperLines.push(
-                ...(t.kind === 'union'
-                    ? unionLines(t, name)
-                    : [
-                          line('nothing', optionalAddress ? '00' : '0', '', name),
-                          line(
-                              'just',
-                              optionalAddress ? '' : '1',
-                              'value:' +
-                                  (t.kind === 'addressOpt'
-                                      ? 'MsgAddressInt'
-                                      : fieldType(t.inner_ty_idx, path, new Set(seen).add(t))),
-                              name,
-                          ),
-                      ]),
-            );
-            return name;
+            const value = t.kind === 'addressOpt' ? 'MsgAddressInt' : child(t.inner_ty_idx);
+            const shape = (optionalAddress ? 'address?' : 'maybe') + ':' + value;
+            const base = /^\^?[A-Za-z][A-Za-z0-9]*$/.test(value)
+                ? value.startsWith('^')
+                    ? 'TolkMaybeRef' + value.slice(1)
+                    : 'TolkMaybeOf' + value
+                : 'TolkMaybeExpr' + sha256_sync(shape).toString('hex');
+            return helper(idx, shape, base, (name) => optionalLines(name, value, optionalAddress));
         }
         if (t.kind === 'cellOf') return '^' + fieldType(t.inner_ty_idx, path, new Set(seen).add(t));
         if (t.kind === 'varuintN' && (t.n === 16 || t.n === 32)) return '(VarUInteger ' + t.n + ')';
@@ -317,23 +334,17 @@ export function abiToTLB(abi: TolkABI): string {
     }
     function fields(d: Node): string {
         const names = new Set<string>();
-        function fieldName(value: unknown): string {
-            const name = identifier(value, String(d.name));
-            if (names.has(name)) fail(d.name + ': duplicate field ' + name);
-            names.add(name);
-            return name;
-        }
-        const constants = list(d.tlb_implicit_constants ?? [], String(d.name)).map((c) => {
-            const name = fieldName(c.name);
-            const value = integer(c.value, 0, Number.MAX_SAFE_INTEGER, String(d.name));
-            return '{' + name + ':#} {' + name + ' = ' + value + '}';
-        });
-        const physical = list(d.fields, String(d.name) + '.fields').map((f) => {
-            const name = fieldName(f.name);
-            if (name === 'kind') fail(d.name + '.kind: physical field conflicts with runtime discriminator');
-            return name + ':' + fieldType(f.ty_idx, d.name + '.' + name);
-        });
-        return [...constants, ...physical].join(' ');
+        if (list(d.tlb_implicit_constants ?? [], String(d.name)).length)
+            fail(d.name + ': tlb_implicit_constants is not part of Tolk ABI 1.0');
+        return list(d.fields, String(d.name) + '.fields')
+            .map((f) => {
+                const name = identifier(f.name, String(d.name));
+                if (names.has(name)) fail(d.name + ': duplicate field ' + name);
+                names.add(name);
+                if (name === 'kind') fail(d.name + '.kind: physical field conflicts with runtime discriminator');
+                return name + ':' + fieldType(f.ty_idx, d.name + '.' + name);
+            })
+            .join(' ');
     }
     function line(ctor: string, bits: string, body: string, result: unknown): string {
         let tag = '#_';
@@ -405,8 +416,11 @@ export function abiToTLB(abi: TolkABI): string {
         }
         if (d.kind === 'struct') return line('_', prefix(d.prefix, String(d.name)), fields(d), d.name);
         const target = type(d.target_ty_idx);
-        if (target.kind === 'nullable' && type(target.inner_ty_idx).kind === 'address')
-            return [line('nothing', '00', '', d.name), line('just', '', 'value:MsgAddressInt', d.name)].join('\n');
+        if (
+            target.kind === 'addressOpt' ||
+            (target.kind === 'nullable' && type(target.inner_ty_idx).kind === 'address')
+        )
+            return optionalLines(String(d.name), 'MsgAddressInt', true);
         if (target.kind !== 'union')
             return line('_', '', 'value:' + fieldType(d.target_ty_idx, String(d.name)), d.name);
         return unionLines(target, String(d.name));
