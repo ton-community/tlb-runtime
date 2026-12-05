@@ -31,6 +31,7 @@ export interface JSONSchemaObject {
 }
 
 function decimalIntegerPattern(max: bigint): string {
+    if (max === 0n) return '0';
     const digits = max.toString();
     // Factor the common prefix: an equal digit continues the comparison,
     // a smaller one allows any remaining digits of the same width.

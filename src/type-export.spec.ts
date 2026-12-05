@@ -381,3 +381,11 @@ it.each([
     }
     expect(runtime.toTypeScript()).toContain('x: bigint;');
 });
+
+it('exports a single zero alternative for a zero-bounded decimal string', () => {
+    const schema = runtimeBy('_ x:(#< 1) = ExprType;').toJSONSchema();
+    const pattern = schema.definitions!.ExprType.properties!.x.oneOf![0].pattern;
+    expect(pattern).toBe('^0*0$');
+    const validate = new Ajv().compile(schema);
+    for (const x of ['0', '00', '1', '-1', '']) expect(validate({ kind: 'ExprType', x })).toBe(/^0+$/.test(x));
+});
