@@ -260,3 +260,25 @@ it.each([1, 2])('passes the exact boundary to the last of %i inline elements', (
     const data = { kind: 'Root', v, ref: beginCell().endCell() };
     expect(runtime.decodeCell(runtime.encodeCell(data), { rootType: 'Root', exact: true })).toEqual(data);
 });
+
+it('uses declaration order for an ambiguous repetition that exactly consumes the root', () => {
+    const runtime = runtimeBy('short$_ x:uint4 = V; full$_ x:uint8 = V; _ v:(2 * V) = Root;');
+    const wire = beginCell().storeUint(0x2a1, 12).endCell();
+    const first = {
+        kind: 'Root',
+        v: [
+            { kind: 'V_full', x: 42 },
+            { kind: 'V_short', x: 1 },
+        ],
+    };
+    const second = {
+        kind: 'Root',
+        v: [
+            { kind: 'V_short', x: 2 },
+            { kind: 'V_full', x: 161 },
+        ],
+    };
+    expect(runtime.encodeCell(first).equals(wire)).toBe(true);
+    expect(runtime.encodeCell(second).equals(wire)).toBe(true);
+    expect(runtime.decodeCell(wire, { rootType: 'Root', exact: true })).toEqual(second);
+});

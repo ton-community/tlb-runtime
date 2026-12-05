@@ -38,13 +38,17 @@ export function normalizeBitString(bits: BitString): BitString {
     return new BitString(newBuffer, 0, length);
 }
 
-export type CellInput = Cell | Uint8Array | string;
+export type CellInput = Cell | ArrayBuffer | ArrayBufferView | string;
 
 export function toCell(data: CellInput): Result<Cell> {
     if (typeof data !== 'string') {
-        if (!ArrayBuffer.isView(data)) return { success: true, value: data };
         try {
-            const roots = Cell.fromBoc(Buffer.from(data.buffer, data.byteOffset, data.byteLength));
+            if (data && typeof data === 'object' && 'asSlice' in data) {
+                if (typeof data.asSlice === 'function') return { success: true, value: data };
+                return { success: false, error: new TLBDataError('Expected a Cell, BoC bytes or a BoC string') };
+            }
+            const view = ArrayBuffer.isView(data) ? data : new DataView(data);
+            const roots = Cell.fromBoc(Buffer.from(view.buffer, view.byteOffset, view.byteLength));
             if (roots.length !== 1) return { success: false, error: new TLBDataError('Expected exactly one BoC root') };
             return { success: true, value: roots[0] };
         } catch (cause) {
