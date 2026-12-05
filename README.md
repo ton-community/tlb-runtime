@@ -74,9 +74,11 @@ const storage = runtime.decodeCell(cell, { rootType: 'Storage', exact: true });
 
 For contract ABIs the converter exports storage (including deployment storage), message bodies, events and their dependencies. For an unnamed root, the generated declaration wraps its layout in a `value` field. A compiler ABI with empty storage and no messages or events raises `TLBSchemaError`. Getter-only types stay in the ABI. Standalone declaration lists that omit all storage and message/event metadata export every concrete declaration. The converter emits the standard TL-B definitions needed by the layout and throws `TLBSchemaError` when a layout cannot be represented. Unsupported inputs include custom serializers, enum tags wider than 63 bits, unions with a `nullLiteral` variant and structs with a physical field named `kind`
 
-For an unnamed root, use `Storage`, `DeploymentStorage`, `IncomingMessageN`, `ExternalMessageN`, `OutgoingMessageN` or `EventN`. The suffix `N` is the one-based position in the corresponding ABI array. A shared type uses the name of its first root, and a name already in use gets a trailing `X` until it is unique.
+For an unnamed root, use `Storage`, `DeploymentStorage`, `IncomingMessageN`, `ExternalMessageN`, `OutgoingMessageN` or `EventN`. The suffix `N` is the one-based position in the corresponding ABI array. Inserting a message earlier in the array shifts the numbers of later unnamed roots. Named message bodies keep their declared type names. A shared type uses the name of its first root, and a name already in use gets a trailing `X` until it is unique.
 
 Use the names in the generated TL-B for `rootType`. An underscore in a type name becomes `X` (for example, `Storage_v2` becomes `StorageXv2`), with additional trailing `X` characters if the name is already taken. This keeps standalone roots distinct from union constructors in decoded records.
+
+An inline union such as `uint8 | uint16` with tags `0` and `1` generates `TolkUnionOfuint8Oruint16`. Its second variant decodes with `kind: "TolkUnionOfuint8Oruint16_variant1"`. Other tag patterns appear in readable names as bit strings. Compound or long unions use a short digest of their layout. These names are also used in TypeScript and JSON Schema exports.
 
 The converter targets compiler-generated ABIs. For hand-written recursive declarations it does not check whether every type has a finite value.
 

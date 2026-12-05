@@ -96,6 +96,25 @@ function checkTags(tags: string[], path: string) {
         fail(path + ': ambiguous constructor prefixes');
 }
 
+function shortDigest(shape: string): string {
+    return sha256_sync(shape).toString('hex').slice(0, 12);
+}
+
+function unionHelperName(variants: readonly (readonly [string, string])[], shape: string): string {
+    const types = variants.map(([, type]) => type);
+    if (types.every((type) => /^[A-Za-z][A-Za-z0-9]*$/.test(type))) {
+        const width = Math.ceil(Math.log2(variants.length));
+        const tags = variants.map(([tag]) => tag);
+        const ordinal = tags.every((tag, i) => tag === i.toString(2).padStart(width, '0'));
+        // A declared name can itself contain a separator, e.g. AOrB | C and A | BOrC.
+        const discriminator = types.some((type) => /Or|WithTags/.test(type)) ? shortDigest(shape) : '';
+        const name =
+            'TolkUnion' + discriminator + 'Of' + types.join('Or') + (ordinal ? '' : 'WithTags' + tags.join('And'));
+        if (name.length <= 64) return name;
+    }
+    return 'TolkUnion' + shortDigest(shape);
+}
+
 const builtin = new Map([
     ['bool', 'Bool'],
     ['coins', 'Coins'],
@@ -283,11 +302,9 @@ export function abiToTLB(abi: TolkABI): string {
             if (known) return known;
             const child = (index: unknown) => fieldType(index, path, new Set(seen).add(t));
             if (t.kind === 'union') {
-                const variants = list(t.variants, path).map((v) => [prefix(v, path), child(v.variant_ty_idx)]);
+                const variants = list(t.variants, path).map((v) => [prefix(v, path), child(v.variant_ty_idx)] as const);
                 const shape = JSON.stringify(variants);
-                return helper(idx, shape, 'TolkUnion' + sha256_sync(shape).toString('hex'), (name) =>
-                    unionLines(t, name),
-                );
+                return helper(idx, shape, unionHelperName(variants, shape), (name) => unionLines(t, name));
             }
             let inner = t.kind === 'nullable' ? type(t.inner_ty_idx) : undefined;
             const aliases = new Set<Node>();
@@ -305,7 +322,7 @@ export function abiToTLB(abi: TolkABI): string {
                 ? value.startsWith('^')
                     ? 'TolkMaybeRef' + value.slice(1)
                     : 'TolkMaybeOf' + value
-                : 'TolkMaybeExpr' + sha256_sync(shape).toString('hex');
+                : 'TolkMaybeExpr' + shortDigest(shape);
             return helper(idx, shape, base, (name) => optionalLines(name, value, optionalAddress));
         }
         if (t.kind === 'cellOf') return '^' + fieldType(t.inner_ty_idx, path, new Set(seen).add(t));

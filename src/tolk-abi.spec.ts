@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 
 import { Address, beginCell, Dictionary } from '@ton/core';
 
+import './type-export';
 import { runtimeBy, TLBSchemaError } from './index';
 import { abiToTLB, type TolkABI } from './tolk-abi';
 
@@ -288,4 +289,63 @@ it('keeps distinct anonymous unions with the same variants but different tag wid
     const data = runtime.decodeCell(cell, { rootType: 'Record', exact: true });
     expect(data.a).not.toEqual(data.b);
     expect(runtime.encodeCell(data).equals(cell)).toBe(true);
+});
+
+it.each([
+    [1, [0, 1], 'TolkUnionOfuint8Oruint16'],
+    [2, [0, 1], 'TolkUnionOfuint8Oruint16WithTags00And01'],
+    [2, [1, 0], 'TolkUnionOfuint8Oruint16WithTags01And00'],
+] as const)('names the public union for %i-bit tags %j', (width, tags, name) => {
+    const variants = tags.map((tag, i) => ({ variant_ty_idx: i === 0 ? 0 : 3, prefix_num: tag, prefix_len: width }));
+    const abi = recordABI({ kind: 'union', variants });
+    abi.unique_types.push({ kind: 'uintN', n: 16 });
+    const runtime = runtimeBy(abiToTLB(abi));
+    const cell = beginCell().storeUint(tags[1], width).storeUint(256, 16).endCell();
+    const data = runtime.decodeCell(cell, { rootType: 'Record', exact: true });
+    expect(data.value).toEqual({ kind: name + '_variant1', value: 256 });
+    expect(runtime.encodeCell(data).equals(cell)).toBe(true);
+    expect(runtime.toTypeScript()).toContain('type ' + name + ' =');
+    expect(runtime.toJSONSchema().definitions).toHaveProperty(name);
+});
+
+it.each([
+    [{ kind: 'nullable', inner_ty_idx: 3 }, 'TolkMaybeExpr'],
+    [
+        {
+            kind: 'union',
+            variants: [
+                { variant_ty_idx: 0, prefix_num: 0, prefix_len: 1 },
+                { variant_ty_idx: 3, prefix_num: 1, prefix_len: 1 },
+            ],
+        },
+        'TolkUnion',
+    ],
+] as const)('uses a compact shape digest for a compound $kind helper', (field, prefix) => {
+    const abi = recordABI(field);
+    abi.unique_types.push({ kind: 'mapKV', key_ty_idx: 0, value_ty_idx: 0 });
+    expect(abiToTLB(abi)).toMatch(new RegExp('value:' + prefix + '[0-9a-f]{12} = Record;'));
+});
+
+it('keeps union kinds distinct when a variant name contains the Or separator', () => {
+    const abi = recordABI({ kind: 'bool' });
+    for (const name of ['AOrB', 'C', 'A', 'BOrC']) {
+        const ty_idx = abi.unique_types.push({ kind: 'StructRef', struct_name: name }) - 1;
+        abi.declarations.push({ kind: 'struct', name, ty_idx, fields: [] });
+    }
+    const fields = (
+        [
+            ['first', 3],
+            ['second', 5],
+        ] as const
+    ).map(([name, index]) => {
+        const variants = [0, 1].map((bit) => ({ variant_ty_idx: index + bit, prefix_len: 1, prefix_num: bit }));
+        return { name, ty_idx: abi.unique_types.push({ kind: 'union', variants }) - 1 };
+    });
+    const decode = () =>
+        runtimeBy(abiToTLB(abi)).decodeCell(beginCell().storeUint(0, 2).endCell(), { rootType: 'Record', exact: true });
+    abi.declarations[0].fields = fields;
+    const before = decode();
+    expect(before.first).not.toEqual(before.second);
+    abi.declarations[0].fields = fields.slice().reverse();
+    expect(decode()).toEqual(before);
 });
