@@ -32,15 +32,20 @@ it('reads one root from the exact byte view across the public decoders', () => {
     }
 });
 
-it('reports unsupported JavaScript inputs and malformed raw buffers as data errors', () => {
+it('distinguishes unsupported inputs from malformed BoC bytes', () => {
     const runtime = runtimeBy(schema);
-    for (const input of [null, {}, 42, new ArrayBuffer(1)]) {
-        const decode = () => runtime.decodeCell(input as ArrayBuffer);
-        expect(decode).toThrow(TLBDataError);
-        expect(runtime.deserialize(input as ArrayBuffer)).toMatchObject({
-            success: false,
-            error: expect.any(TLBDataError),
-        });
+    const expectedInput = 'Expected a Cell, BoC bytes or a BoC string';
+    for (const [input, message] of [
+        [beginCell().endCell().beginParse(), expectedInput],
+        [null, expectedInput],
+        [{ asSlice: 42 }, expectedInput],
+        [{}, expectedInput],
+        [42, expectedInput],
+        [new ArrayBuffer(1), 'Invalid BoC'],
+    ] as const) {
+        const error = new TLBDataError(message);
+        expect(() => runtime.decodeCell(input as ArrayBuffer)).toThrow(error);
+        expect(runtime.deserialize(input as ArrayBuffer)).toEqual({ success: false, error });
     }
 });
 

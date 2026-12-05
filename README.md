@@ -24,7 +24,7 @@ With `autoText` enabled (the default), `bits` fields with a whole number of byte
 
 An inline `SnakeString` must end its cell because it consumes the remaining bits and the continuation reference. Use `^SnakeString` for repeated values or when more fields follow. The decoder validates UTF-8 across the whole chain and reports malformed input as `TLBDataError`. Set `maxSnakeDepth` to limit the number of cells per string.
 
-Use `runtime.toTLB()` to retrieve the original schema text, including comments and whitespace.
+`runtime.toTLB()` returns the same string as `runtime.schema`, including the original comments and whitespace.
 
 ### Simple
 
