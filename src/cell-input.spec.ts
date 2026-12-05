@@ -35,17 +35,27 @@ it('reads one root from the exact byte view across the public decoders', () => {
 it('distinguishes unsupported inputs from malformed BoC bytes', () => {
     const runtime = runtimeBy(schema);
     const expectedInput = 'Expected a Cell, BoC bytes or a BoC string';
+    const detached = runInNewContext('new ArrayBuffer(8)') as ArrayBuffer;
+    const bytesView = new Uint8Array(detached);
+    const dataView = new DataView(detached);
+    structuredClone(detached, { transfer: [detached] });
     for (const [input, message] of [
         [beginCell().endCell().beginParse(), expectedInput],
         [null, expectedInput],
         [{ asSlice: 42 }, expectedInput],
         [{}, expectedInput],
+        [{ [Symbol.toStringTag]: 'ArrayBuffer' }, expectedInput],
         [42, expectedInput],
         [new ArrayBuffer(1), 'Invalid BoC'],
+        [detached, 'Invalid BoC'],
+        [bytesView, 'Invalid BoC'],
+        [dataView, 'Invalid BoC'],
     ] as const) {
         const error = new TLBDataError(message);
         expect(() => runtime.decodeCell(input as ArrayBuffer)).toThrow(error);
-        expect(runtime.deserialize(input as ArrayBuffer)).toEqual({ success: false, error });
+        const result = runtime.deserialize(input as ArrayBuffer);
+        expect(result).toMatchObject({ success: false, error: expect.any(TLBDataError) });
+        expect(result).toMatchObject({ error: { message } });
     }
 });
 

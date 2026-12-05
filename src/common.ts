@@ -44,6 +44,16 @@ function isCell(input: CellInput): input is Cell {
     return input != null && typeof input === 'object' && 'asSlice' in input && typeof input.asSlice === 'function';
 }
 
+function isArrayBuffer(value: unknown): boolean {
+    try {
+        // The native getter also recognizes detached buffers and buffers from another realm.
+        Reflect.get(ArrayBuffer.prototype, 'byteLength', value);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 export function toCell(data: CellInput): Result<Cell> {
     if (typeof data !== 'string') {
         let view: ArrayBufferView;
@@ -51,7 +61,8 @@ export function toCell(data: CellInput): Result<Cell> {
             if (isCell(data)) return { success: true, value: data };
             view = ArrayBuffer.isView(data) ? data : new DataView(data);
         } catch (cause) {
-            return { success: false, error: new TLBDataError('Expected a Cell, BoC bytes or a BoC string', cause) };
+            const message = isArrayBuffer(data) ? 'Invalid BoC' : 'Expected a Cell, BoC bytes or a BoC string';
+            return { success: false, error: new TLBDataError(message, cause) };
         }
         try {
             const roots = Cell.fromBoc(Buffer.from(view.buffer, view.byteOffset, view.byteLength));
