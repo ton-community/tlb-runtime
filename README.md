@@ -72,9 +72,15 @@ const runtime = runtimeBy(schema);
 const storage = runtime.decodeCell(cell, { rootType: 'Storage', exact: true });
 ```
 
-The converter checks all declarations in the input, emits the standard TL-B definitions needed by the layout and throws `TLBSchemaError` when a layout cannot be represented. Unsupported inputs include custom serializers, enum tags wider than 63 bits, unions with a `nullLiteral` variant and structs with a physical field named `kind`
+For contract ABIs the converter exports storage (including deployment storage), message bodies, events and their dependencies. For an unnamed root, the generated declaration wraps its layout in a `value` field. Getter-only types stay in the ABI. For standalone declaration lists without serialized-root metadata it exports every concrete declaration. The converter emits the standard TL-B definitions needed by the layout and throws `TLBSchemaError` when a layout cannot be represented. Unsupported inputs include custom serializers, enum tags wider than 63 bits, unions with a `nullLiteral` variant and structs with a physical field named `kind`
 
-Keep the original ABI for getters, events and contract metadata. Applications that need dynamic serialization directly against the ABI can use the [official Tolk ABI client](https://github.com/ton-blockchain/tolk-abi-to-typescript)
+Use the names in the generated TL-B for `rootType`. An underscore in a type name becomes `X` (for example, `Storage_v2` becomes `StorageXv2`), with additional trailing `X` characters if the name is already taken. This keeps standalone roots distinct from union constructors in decoded records.
+
+The converter targets compiler-generated ABIs. For hand-written recursive declarations it does not check whether every type has a finite value.
+
+Tolk strings preserve their UTF-8 content. Re-encoding a string can use different snake cell boundaries and change the root hash.
+
+Keep the original compiler ABI for getters, events and contract metadata. Applications that need dynamic serialization directly against the ABI can use the [official Tolk ABI client](https://github.com/ton-blockchain/tolk-abi-to-typescript)
 
 To verify the standalone declarations for the fixture contracts, set `TLBC_BIN` to the tlbc binary from TON v2026.11 and run `npm run test:tlbc`
 

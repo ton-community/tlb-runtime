@@ -104,6 +104,77 @@ const builtin = new Map([
     ['remaining', 'Cell'],
 ]);
 
+// A declaration-only ABI has no contract roots and exports every concrete declaration.
+function serializedRoots(abi: TolkABI): Map<unknown, string> | undefined {
+    const bodies = {
+        incoming_messages: 'IncomingMessage',
+        incoming_external: 'ExternalMessage',
+        outgoing_messages: 'OutgoingMessage',
+        emitted_events: 'Event',
+    };
+    if (abi.storage === undefined && Object.keys(bodies).every((key) => abi[key] === undefined)) return undefined;
+    const roots = new Map<unknown, string>();
+    if (abi.storage !== undefined) {
+        const storage = list([abi.storage], 'storage')[0];
+        if (storage.storage_ty_idx !== undefined) roots.set(storage.storage_ty_idx, 'Storage');
+        if (storage.storage_at_deployment_ty_idx !== undefined && !roots.has(storage.storage_at_deployment_ty_idx))
+            roots.set(storage.storage_at_deployment_ty_idx, 'DeploymentStorage');
+    }
+    for (const [key, name] of Object.entries(bodies)) {
+        for (const [i, message] of list(abi[key] ?? [], key).entries()) {
+            if (!roots.has(message.body_ty_idx)) roots.set(message.body_ty_idx, name + (i + 1));
+        }
+    }
+    return roots;
+}
+
+function serializedTypes(
+    roots: Map<unknown, string>,
+    types: Node[],
+    definitions: Node[],
+    instances: Node[],
+): Set<number> {
+    const pending = [...roots.keys()];
+    const byIndex = new Map([...definitions, ...instances].map((d) => [d.ty_idx, d]));
+    const reachable = new Set<number>();
+    while (pending.length) {
+        const index = integer(pending.pop(), 0, types.length - 1, 'type index');
+        if (reachable.has(index)) continue;
+        reachable.add(index);
+        const t = types[index];
+        const d = byIndex.get(index);
+        switch (t.kind) {
+            case 'StructRef':
+                if (!d) fail('unresolved struct ' + t.struct_name);
+                if (Array.isArray(d.monomorphic_fields_ty_idx)) {
+                    for (const field of d.monomorphic_fields_ty_idx) pending.push(field);
+                } else {
+                    for (const field of list(d.fields, String(t.struct_name))) pending.push(field.ty_idx);
+                }
+                break;
+            case 'AliasRef':
+                if (!d) fail('unresolved alias ' + t.alias_name);
+                pending.push(d.monomorphic_target_ty_idx ?? d.target_ty_idx);
+                break;
+            case 'EnumRef':
+                if (!d) fail('unresolved enum ' + t.enum_name);
+                pending.push(d.encoded_as_ty_idx);
+                break;
+            case 'nullable':
+            case 'cellOf':
+                pending.push(t.inner_ty_idx);
+                break;
+            case 'mapKV':
+                pending.push(t.key_ty_idx, t.value_ty_idx);
+                break;
+            case 'union':
+                for (const variant of list(t.variants, 'variants')) pending.push(variant.variant_ty_idx);
+                break;
+        }
+    }
+    return reachable;
+}
+
 export function abiToTLB(abi: TolkABI): string {
     if (abi?.abi_schema_version !== '1.0') fail('expected abi_schema_version 1.0');
     const types = list(abi.unique_types, 'unique_types');
@@ -111,12 +182,30 @@ export function abiToTLB(abi: TolkABI): string {
     const declarations: Node[] = [];
     const templates = new Map(definitions.filter((d) => d.type_params).map((d) => [d.name, d]));
     const reserved = new Set(definitions.map((d) => d.name));
+    function allocateName(base: string): string {
+        let name = base;
+        while (reserved.has(name)) name += 'X';
+        reserved.add(name);
+        return name;
+    }
     const instantiatedFrom = new Map<Node, unknown>();
-    for (const [table, kind] of [
+    const instanceTables = [
         ['struct_instantiations', 'struct'],
         ['alias_instantiations', 'alias'],
-    ] as const) {
-        for (const instance of list(abi[table] ?? [], table)) {
+    ] as const;
+    const tables = instanceTables.map(([table, kind]) => ({ table, kind, entries: list(abi[table] ?? [], table) }));
+    const roots = serializedRoots(abi);
+    const reachable =
+        roots &&
+        serializedTypes(
+            roots,
+            types,
+            definitions,
+            tables.flatMap((t) => t.entries),
+        );
+    const included = (d: Node) => !reachable || reachable.has(d.ty_idx as number);
+    for (const { table, kind, entries } of tables) {
+        for (const instance of entries.filter(included)) {
             const ref = type(instance.ty_idx);
             const base = ref[kind + '_name'];
             const template = templates.get(base);
@@ -124,9 +213,7 @@ export function abiToTLB(abi: TolkABI): string {
                 fail(table + ': missing template');
             if (template.custom_pack_unpack || instance.custom_pack_unpack)
                 fail(String(base) + ': custom serialization');
-            let name = identifier(base, table) + 'Instance';
-            while (reserved.has(name)) name += 'X';
-            reserved.add(name);
+            const name = allocateName(identifier(base, table) + 'Instance');
             const d: Node = { ...template, name, ty_idx: instance.ty_idx, type_params: undefined };
             if (kind === 'alias') d.target_ty_idx = instance.monomorphic_target_ty_idx;
             else {
@@ -139,9 +226,10 @@ export function abiToTLB(abi: TolkABI): string {
             declarations.push(d);
         }
     }
-    declarations.push(...definitions.filter((d) => !d.type_params));
+    declarations.push(...definitions.filter((d) => !d.type_params && included(d)));
     const byIndex = new Map<number, Node>();
     const names = new Set<string>();
+    const renamed = new Map<unknown, string>();
     function type(i: unknown): Node {
         return types[integer(i, 0, types.length - 1, 'type index')];
     }
@@ -151,6 +239,8 @@ export function abiToTLB(abi: TolkABI): string {
         checkBuiltinLayout(d, types, declarations);
         if (names.has(name)) fail(name + ': duplicate declaration');
         names.add(name);
+        // The runtime uses the first underscore in a kind to separate its type and constructor.
+        if (name.includes('_')) renamed.set(name, allocateName(name.replaceAll('_', 'X')));
         if (d.custom_pack_unpack) fail(name + ': custom serialization');
         const ref = type(d.ty_idx);
         const declaredName = instantiatedFrom.get(d) ?? name;
@@ -171,9 +261,7 @@ export function abiToTLB(abi: TolkABI): string {
             const idx = i as number;
             const known = helpers.get(idx);
             if (known) return known;
-            let name = 'TolkValue_' + path.replace(/[^A-Za-z0-9_]/g, '_');
-            while (names.has(name)) name += 'X';
-            names.add(name);
+            const name = allocateName('TolkValue' + path.replace(/[^A-Za-z0-9]/g, 'X'));
             helpers.set(idx, name);
             let inner = t.kind === 'nullable' ? type(t.inner_ty_idx) : undefined;
             const aliases = new Set<Node>();
@@ -219,7 +307,7 @@ export function abiToTLB(abi: TolkABI): string {
         if (t.kind === 'StructRef' || t.kind === 'AliasRef' || t.kind === 'EnumRef') {
             const d = byIndex.get(i as number);
             if (!d) fail(path + ': unresolved type reference');
-            return String(d.name);
+            return renamed.get(d.name) ?? String(d.name);
         }
         if (t.kind === 'uintN' || t.kind === 'intN' || t.kind === 'bitsN') {
             const name = t.kind.slice(0, -1);
@@ -256,7 +344,7 @@ export function abiToTLB(abi: TolkABI): string {
                 BigInt('0b' + bits)
                     .toString(16)
                     .padStart(bits.length / 4, '0');
-        return ctor + tag + ' ' + (body ? body + ' ' : '') + '= ' + result + ';';
+        return ctor + tag + ' ' + (body ? body + ' ' : '') + '= ' + (renamed.get(result) ?? result) + ';';
     }
     function unionLines(target: Node, name: string): string[] {
         const variants = list(target.variants, String(name));
@@ -323,5 +411,10 @@ export function abiToTLB(abi: TolkABI): string {
             return line('_', '', 'value:' + fieldType(d.target_ty_idx, String(d.name)), d.name);
         return unionLines(target, String(d.name));
     });
+    for (const [index, suggestedName] of roots ?? []) {
+        if (byIndex.has(index as number)) continue;
+        const name = allocateName(suggestedName);
+        lines.push(line('_', '', 'value:' + fieldType(index, name), name));
+    }
     return standaloneTLB([...helperLines, ...lines].join('\n'));
 }
