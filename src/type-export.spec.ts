@@ -389,3 +389,61 @@ it('exports a single zero alternative for a zero-bounded decimal string', () => 
     const validate = new Ajv().compile(schema);
     for (const x of ['0', '00', '1', '-1', '']) expect(validate({ kind: 'ExprType', x })).toBe(/^0+$/.test(x));
 });
+
+it.each(['', TLBStd.VarUInteger])('exports the wire bounds of VarUInteger with prelude %j', (prelude) => {
+    for (const limit of [0, 1, 2, 5, 16]) {
+        const runtime = runtimeBy(prelude + `_ x:(VarUInteger ${limit}) = T;`);
+        const validate = new Ajv().compile(runtime.toJSONSchema());
+        const max = limit === 0 ? -1n : (1n << BigInt(8 * (limit - 1))) - 1n;
+        for (const n of [-1n, 0n, max, max + 1n]) {
+            const inputs = Number.isSafeInteger(Number(n)) ? [String(n), Number(n)] : [String(n)];
+            for (const x of inputs) {
+                const data = { kind: 'T', x };
+                const fits = n >= 0n && n <= max;
+                expect(validate(data)).toBe(fits);
+                if (fits) expect(runtime.decodeCell(runtime.encodeCell(data)).x).toBe(n);
+                else expect(() => runtime.encodeCell(data)).toThrow();
+            }
+        }
+    }
+});
+
+it('uses bound type arguments and leaves a field-dependent byte limit to the codec', () => {
+    const runtime = runtimeBy('_ {n:#} x:(VarUInteger n) = T n;');
+    const validate = new Ajv().compile(runtime.toJSONSchema({ rootType: 'T', args: [2] }));
+    expect(validate({ kind: 'T', x: '255' })).toBe(true);
+    expect(validate({ kind: 'T', x: '256' })).toBe(false);
+    const dynamic = runtimeBy('_ n:uint8 x:(VarUInteger n) = T;');
+    expect(new Ajv().validate(dynamic.toJSONSchema(), { kind: 'T', n: 3, x: '256' })).toBe(true);
+});
+
+it.each([
+    ['(VarUInteger 128)', 127],
+    ['(VarUInteger 129)', 126],
+    ['Coins', 15],
+] as const)('bounds %s by the payload that fits after its prefix', (type, bytes) => {
+    const runtime = runtimeBy(`_ x:${type} = T;`);
+    const validate = new Ajv().compile(runtime.toJSONSchema());
+    const overflow = 1n << BigInt(bytes * 8);
+    const largest = { kind: 'T', x: String(overflow - 1n) };
+    const tooLarge = { kind: 'T', x: String(overflow) };
+    expect(validate(largest)).toBe(true);
+    expect(runtime.decodeCell(runtime.encodeCell(largest)).x).toBe(overflow - 1n);
+    expect(validate(tooLarge)).toBe(false);
+    expect(() => runtime.encodeCell(tooLarge)).toThrow();
+});
+
+it('uses the actual length prefix for legacy VarUInteger and respects custom declarations', () => {
+    const legacy = parseTLB('_ x:(VarUInteger 3) = T;');
+    const validate = new Ajv().compile(legacy.toJSONSchema());
+    for (const x of [0xffffff, 0x1000000]) {
+        const data = { kind: 'T', x };
+        expect(validate(data)).toBe(x === 0xffffff);
+        if (x === 0xffffff) expect(legacy.decodeCell(legacy.encodeCell(data)).x).toBe(BigInt(x));
+        else expect(() => legacy.encodeCell(data)).toThrow();
+    }
+    const custom = runtimeBy('_ {n:#} value:uint32 = VarUInteger n; _ x:(VarUInteger 2) = T;');
+    const data = { kind: 'T', x: 256 };
+    expect(custom.decodeCell(custom.encodeCell(data)).x).toBe(256n);
+    expect(new Ajv().validate(custom.toJSONSchema(), data)).toBe(true);
+});
