@@ -100,7 +100,11 @@ function shortDigest(shape: string): string {
     return sha256_sync(shape).toString('hex').slice(0, 12);
 }
 
-function unionHelperName(variants: readonly (readonly [string, string])[], shape: string): string {
+function unionHelperName(
+    variants: readonly (readonly [string, string])[],
+    shape: string,
+    taggedStructs: boolean,
+): string {
     const types = variants.map(([, type]) => type);
     if (types.every((type) => /^[A-Za-z][A-Za-z0-9]*$/.test(type))) {
         const width = Math.ceil(Math.log2(variants.length));
@@ -109,7 +113,11 @@ function unionHelperName(variants: readonly (readonly [string, string])[], shape
         // A declared name can itself contain a separator, e.g. AOrB | C and A | BOrC.
         const discriminator = types.some((type) => /Or|WithTags/.test(type)) ? shortDigest(shape) : '';
         const name =
-            'TolkUnion' + discriminator + 'Of' + types.join('Or') + (ordinal ? '' : 'WithTags' + tags.join('And'));
+            'TolkUnion' +
+            discriminator +
+            'Of' +
+            types.join('Or') +
+            (taggedStructs || ordinal ? '' : 'WithTags' + tags.join('And'));
         if (name.length <= 64) return name;
     }
     return 'TolkUnion' + shortDigest(shape);
@@ -302,9 +310,16 @@ export function abiToTLB(abi: TolkABI): string {
             if (known) return known;
             const child = (index: unknown) => fieldType(index, path, new Set(seen).add(t));
             if (t.kind === 'union') {
-                const variants = list(t.variants, path).map((v) => [prefix(v, path), child(v.variant_ty_idx)] as const);
+                const members = list(t.variants, path);
+                const variants = members.map((v) => [prefix(v, path), child(v.variant_ty_idx)] as const);
+                const taggedStructs = members.every((v) => {
+                    const d = byIndex.get(v.variant_ty_idx as number);
+                    return d?.kind === 'struct' && d.prefix !== undefined;
+                });
                 const shape = JSON.stringify(variants);
-                return helper(idx, shape, unionHelperName(variants, shape), (name) => unionLines(t, name));
+                return helper(idx, shape, unionHelperName(variants, shape, taggedStructs), (name) =>
+                    unionLines(t, name),
+                );
             }
             let inner = t.kind === 'nullable' ? type(t.inner_ty_idx) : undefined;
             const aliases = new Set<Node>();

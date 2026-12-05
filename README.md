@@ -78,7 +78,7 @@ For an unnamed root, use `Storage`, `DeploymentStorage`, `IncomingMessageN`, `Ex
 
 Use the names in the generated TL-B for `rootType`. An underscore in a type name becomes `X` (for example, `Storage_v2` becomes `StorageXv2`), with additional trailing `X` characters if the name is already taken. This keeps standalone roots distinct from union constructors in decoded records.
 
-An inline union such as `uint8 | uint16` with tags `0` and `1` generates `TolkUnionOfuint8Oruint16`. Its second variant decodes with `kind: "TolkUnionOfuint8Oruint16_variant1"`. Other tag patterns appear in readable names as bit strings. Compound or long unions use a short digest of their layout. These names are also used in TypeScript and JSON Schema exports.
+An inline union such as `uint8 | uint16` with tags `0` and `1` generates `TolkUnionOfuint8Oruint16`. Its second variant decodes with `kind: "TolkUnionOfuint8Oruint16_variant1"`. When every variant is a struct with its own opcode, the type names alone identify the union, for example `TolkUnionOfIncreaseCounterOrResetCounter`. Other non-ordinal tag patterns appear in readable names as bit strings. If a variant name contains `Or` or `WithTags` (for example, `Order`), a short digest before `Of` distinguishes names that could otherwise coincide. Compound or long unions use a short digest of their layout. These names are also used in TypeScript and JSON Schema exports.
 
 The converter targets compiler-generated ABIs. For hand-written recursive declarations it does not check whether every type has a finite value.
 

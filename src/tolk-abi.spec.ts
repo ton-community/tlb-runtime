@@ -349,3 +349,43 @@ it('keeps union kinds distinct when a variant name contains the Or separator', (
     abi.declarations[0].fields = fields.slice().reverse();
     expect(decode()).toEqual(before);
 });
+
+it('names an inline union of tagged messages after their types and preserves each opcode', () => {
+    const messages = [
+        ['IncreaseCounter', 0x7e8764ef, 'increaseCounter'],
+        ['ResetCounter', 0x3a752f06, 'resetCounter'],
+    ] as const;
+    const variants = messages.map(([, opcode], i) => ({ variant_ty_idx: 3 + i, prefix_num: opcode, prefix_len: 32 }));
+    const abi = recordABI({ kind: 'union', variants });
+    for (const [name, opcode] of messages) {
+        const ty_idx = abi.unique_types.push({ kind: 'StructRef', struct_name: name }) - 1;
+        abi.declarations.push({
+            kind: 'struct',
+            name,
+            ty_idx,
+            prefix: { prefix_num: opcode, prefix_len: 32 },
+            fields: [],
+        });
+    }
+    const runtime = runtimeBy(abiToTLB(abi));
+    for (const [, opcode, ctor] of messages) {
+        const cell = beginCell().storeUint(opcode, 32).endCell();
+        const data = runtime.decodeCell(cell, { rootType: 'Record', exact: true });
+        expect(data.value).toEqual({ kind: 'TolkUnionOfIncreaseCounterOrResetCounter_' + ctor });
+        expect(runtime.encodeCell(data).equals(cell)).toBe(true);
+    }
+});
+
+it('keeps explicit tags in the name when only one variant declares its own prefix', () => {
+    const prefix = { prefix_num: 2, prefix_len: 2 };
+    const abi = recordABI({
+        kind: 'union',
+        variants: [
+            { variant_ty_idx: 3, ...prefix },
+            { variant_ty_idx: 0, prefix_num: 3, prefix_len: 2 },
+        ],
+    });
+    abi.unique_types.push({ kind: 'StructRef', struct_name: 'Reset' });
+    abi.declarations.push({ kind: 'struct', name: 'Reset', ty_idx: 3, prefix, fields: [] });
+    expect(abiToTLB(abi)).toContain('value:TolkUnionOfResetOruint8WithTags10And11 = Record;');
+});
