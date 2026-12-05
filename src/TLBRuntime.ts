@@ -15,10 +15,11 @@ import {
 
 import { compileLegacySchema, legacyFieldName } from './legacySchema';
 import { Schema } from './schema';
-import { decodeBits, stringToBits, toCell } from './common';
+import { readSnakeString, writeSnakeString } from './snake-string';
+import { type CellInput, decodeBits, stringToBits, toCell } from './common';
 import { MathExprEvaluator, safeExpressionNumber, UnboundVariableError } from './MathExprEvaluator';
 import { Result, unwrap } from './Result';
-import { TLBRuntimeError, TLBSchemaError, TLBDataError, UnknownKindError } from './errors';
+import { DecodeLimitError, TLBRuntimeError, TLBSchemaError, TLBDataError, UnknownKindError } from './errors';
 import {
     TLBMathExpr as _TLBMathExpr,
     TLBConstructorTag,
@@ -147,6 +148,7 @@ function canUseLegacyAnon0(leaf: TLBField, fields: TLBField[]): boolean {
 }
 
 class ConstructorMismatch extends TLBDataError {}
+class MatchedTagDataError extends TLBDataError {}
 class UnsupportedAddressError extends TLBDataError {}
 
 function readAddress(slice: Slice, name = 'MsgAddress') {
@@ -216,17 +218,21 @@ function tagKey(tag: TLBConstructorTag): string {
 
 export interface DecodeCellOptions {
     rootType?: string;
+    /** Require the selected constructor to consume every bit and reference in the root cell. */
+    exact?: boolean;
     /** Numeric TL-B arguments in result-type order, e.g. [4] for "Tree 4". */
     args?: readonly number[];
 }
 
 type DecodeFrame<T, R = Result<T>> = Generator<DecodeFrame<T>, R, Result<T>>;
-class DecodeDepthError extends TLBRuntimeError {}
-
 export interface TLBRuntimeConfig {
     autoText: boolean;
+    /** Maximum cells per SnakeString, including its first cell. Unlimited by default. */
+    maxSnakeDepth?: number;
     /** Maximum active named types when decoding, including inline wrappers. Defaults to 4096. */
     maxDecodeDepth?: number;
+    /** Maximum constructor retries across one exact decode. Defaults to 4096. */
+    maxExactRetries?: number;
 }
 
 // Runtime TL-B serialization/deserialization
@@ -237,6 +243,7 @@ export class TLBRuntime<T = ParsedCell> {
     /** Last result type declared by the schema compiler. */
     readonly lastTypeName?: string;
     private readonly resultArgs = new WeakMap<object, (number | undefined)[]>();
+    private exactRetriesLeft?: number;
     private activeDecodeFrames = 0;
     private constructor(
         readonly schema: string,
@@ -247,10 +254,20 @@ export class TLBRuntime<T = ParsedCell> {
         },
     ) {
         if (
+            config.maxSnakeDepth !== undefined &&
+            (!Number.isSafeInteger(config.maxSnakeDepth) || config.maxSnakeDepth < 1)
+        )
+            throw new TLBSchemaError('maxSnakeDepth must be a positive safe integer');
+        if (
             config.maxDecodeDepth !== undefined &&
             (!Number.isSafeInteger(config.maxDecodeDepth) || config.maxDecodeDepth < 1)
         )
             throw new TLBSchemaError('maxDecodeDepth must be a positive safe integer');
+        if (
+            config.maxExactRetries !== undefined &&
+            (!Number.isSafeInteger(config.maxExactRetries) || config.maxExactRetries < 0)
+        )
+            throw new TLBSchemaError('maxExactRetries must be a nonnegative safe integer');
         const compiled = compileSchema(schema);
         this.typeMap = compiled.types;
         this.lastTypeName = compiled.lastTypeName;
@@ -283,16 +300,18 @@ export class TLBRuntime<T = ParsedCell> {
         return result.value;
     }
 
+    toTLB(): string {
+        return this.schema;
+    }
+
     private static create<T>(
         schema: string,
         config: Partial<TLBRuntimeConfig>,
         compileSchema?: (code: string) => { types: ReadonlyMap<string, TLBType>; lastTypeName: string | undefined },
     ): Result<TLBRuntime<T>> {
         try {
-            return {
-                success: true,
-                value: new TLBRuntime(schema, config, compileSchema),
-            };
+            const runtime = new TLBRuntime<T>(schema, config, compileSchema);
+            return { success: true, value: runtime };
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : 'Failed to convert schema';
             return { success: false, error: new TLBSchemaError(errorMessage, error) };
@@ -319,12 +338,12 @@ export class TLBRuntime<T = ParsedCell> {
         return TLBRuntime.create(schema, this.config, this.compileSchema);
     }
 
-    decodeCell(data: Cell | string, options?: DecodeCellOptions): DecodedRoot<T> {
+    decodeCell(data: CellInput, options?: DecodeCellOptions): DecodedRoot<T> {
         return unwrap(this.deserialize(data, options)) as DecodedRoot<T>;
     }
 
     /** @deprecated Use decodeCell instead. */
-    parseCell(data: Cell | string): ParsedCell {
+    parseCell(data: CellInput): ParsedCell {
         return this.decodeCell(data);
     }
 
@@ -355,21 +374,32 @@ export class TLBRuntime<T = ParsedCell> {
         return null;
     }
 
-    deserialize(data: Cell | string, options: boolean | DecodeCellOptions = false): Result<T> {
+    deserialize(data: CellInput, options: boolean | DecodeCellOptions = false): Result<T> {
+        const previous = this.exactRetriesLeft;
+        this.exactRetriesLeft =
+            typeof options === 'object' && options.exact ? (this.config.maxExactRetries ?? 4096) : undefined;
         try {
             return this.decodeRoot(data, options);
         } catch (error) {
-            if (error instanceof DecodeDepthError || error instanceof RangeError) return { success: false, error };
+            if (error instanceof DecodeLimitError || error instanceof RangeError) return { success: false, error };
             throw error;
+        } finally {
+            this.exactRetriesLeft = previous;
         }
     }
 
-    private decodeRoot(data: Cell | string, options: boolean | DecodeCellOptions): Result<T> {
-        const parsed = typeof data === 'string' ? toCell(data) : { success: true as const, value: data };
+    private countExactRetry() {
+        if (this.exactRetriesLeft === undefined) return;
+        if (this.exactRetriesLeft === 0) throw new DecodeLimitError('Maximum exact decode retries exceeded');
+        this.exactRetriesLeft--;
+    }
+
+    private decodeRoot(data: CellInput, options: boolean | DecodeCellOptions): Result<T> {
+        const parsed = toCell(data);
         if (!parsed.success) return parsed;
         const slice = parsed.value.asSlice();
         const findByTag = options === true;
-        const { rootType, args } = typeof options === 'boolean' ? {} : options;
+        const { rootType, args, exact = false } = typeof options === 'boolean' ? {} : options;
         if (rootType !== undefined) {
             const type = this.typeMap.get(rootType);
             if (!type) return { success: false, error: new TLBDataError(`Unknown root type: ${rootType}`) };
@@ -381,7 +411,9 @@ export class TLBRuntime<T = ParsedCell> {
             }));
             if (!type.constructors.some((c) => c.parameters.length >= bindings.length))
                 return { success: false, error: new TLBDataError(`Too many arguments for ${type.name}`) };
-            return this.runDecode(this.deserializeType(type, slice, bindings));
+            return this.runDecode(
+                this.deserializeType(type, slice, bindings, undefined, undefined, exact ? 0 : undefined),
+            );
         }
         if (args !== undefined)
             return { success: false, error: new TLBDataError('Numeric arguments require a root type') };
@@ -393,11 +425,16 @@ export class TLBRuntime<T = ParsedCell> {
         }
 
         const names = new Set([this.lastTypeName, ...Array.from(this.typeMap.keys()).reverse()]);
+        let triedRoot = false;
         for (const name of names) {
             if (name === undefined) continue;
             const type = this.typeMap.get(name);
             if (!type || type.isAnon) continue;
-            const result = this.runDecode(this.deserializeType(type, slice.clone(), []));
+            if (triedRoot) this.countExactRetry();
+            triedRoot = true;
+            const result = this.runDecode(
+                this.deserializeType(type, slice.clone(), [], undefined, undefined, exact ? 0 : undefined),
+            );
             if (result.success) return result;
             const tagged = type.constructors.some(
                 ({ tag }) =>
@@ -415,7 +452,7 @@ export class TLBRuntime<T = ParsedCell> {
         }
         return {
             success: false,
-            error: new TLBDataError('No matching constructor'),
+            error: new TLBDataError(exact ? 'No root type consumed the entire cell' : 'No matching constructor'),
         };
     }
 
@@ -431,7 +468,7 @@ export class TLBRuntime<T = ParsedCell> {
         try {
             return this.runDecode(this.deserializeType(type, slice, [], undefined, context));
         } catch (error) {
-            if (error instanceof DecodeDepthError || error instanceof RangeError) return { success: false, error };
+            if (error instanceof DecodeLimitError || error instanceof RangeError) return { success: false, error };
             throw error;
         }
     }
@@ -473,11 +510,11 @@ export class TLBRuntime<T = ParsedCell> {
         const initialDepth = this.activeDecodeFrames;
         try {
             this.activeDecodeFrames++;
-            if (this.activeDecodeFrames > limit) throw new DecodeDepthError(`Maximum decode depth (${limit}) exceeded`);
+            if (this.activeDecodeFrames > limit) throw new DecodeLimitError(`Maximum decode depth (${limit}) exceeded`);
             let step = first.next();
             while (!step.done) {
                 if (initialDepth + stack.length + 1 >= limit) {
-                    throw new DecodeDepthError(`Maximum decode depth (${limit}) exceeded`);
+                    throw new DecodeLimitError(`Maximum decode depth (${limit}) exceeded`);
                 }
                 stack.push(step.value);
                 this.activeDecodeFrames = initialDepth + stack.length + 1;
@@ -506,6 +543,7 @@ export class TLBRuntime<T = ParsedCell> {
         args: TLBFieldType[] = [],
         initialVariables?: Map<string, number | bigint>,
         context?: ParameterContext,
+        reservedRefs?: number,
     ): DecodeFrame<T> {
         // If type has implicit parameters and we have type arguments,
         // build a context from type arguments before trying constructors
@@ -560,8 +598,10 @@ export class TLBRuntime<T = ParsedCell> {
         ];
         const matchTags = type.constructors.length > 1;
 
+        let partialMatch: TLBDataError | undefined;
         let lastError: Error | undefined;
         let taggedPayloadFailed = false;
+        let triedConstructor = false;
         for (const constructor of constructorsToTry) {
             const tag = constructor.tag;
             const matchedTag =
@@ -571,12 +611,15 @@ export class TLBRuntime<T = ParsedCell> {
             if (matchTags && tag.bitLen && !matchedTag) continue;
             // All tagged candidates precede the catch-all. Keep their payload error.
             if (!tag.bitLen && taggedPayloadFailed) break;
+            if (triedConstructor && reservedRefs !== undefined) this.countExactRetry();
+            triedConstructor = true;
             const prev = data.clone();
             const recordFailure = (error: Error) => {
+                if (error instanceof MatchedTagDataError) taggedPayloadFailed = true;
                 // The constructor consumes its tag only after checking its result arguments.
                 if (matchedTag && prev.remainingBits < data.remainingBits) {
                     taggedPayloadFailed = true;
-                    if (error instanceof ConstructorMismatch) error = new TLBDataError(error.message, error);
+                    if (!(error instanceof MatchedTagDataError)) error = new MatchedTagDataError(error.message, error);
                 }
                 if (!(error instanceof ConstructorMismatch) || !lastError) lastError = error;
             };
@@ -588,8 +631,17 @@ export class TLBRuntime<T = ParsedCell> {
                     args,
                     initialVariables,
                     context,
+                    reservedRefs,
                 );
                 if (result.success) {
+                    if (reservedRefs !== undefined && (prev.remainingBits || prev.remainingRefs !== reservedRefs)) {
+                        if (matchedTag) taggedPayloadFailed = true;
+                        const TailError = matchedTag ? MatchedTagDataError : ConstructorMismatch;
+                        partialMatch = new TailError(
+                            `${type.name}: ${prev.remainingBits} bits and ${prev.remainingRefs} refs remaining`,
+                        );
+                        continue;
+                    }
                     const bitsUsed = data.remainingBits - prev.remainingBits;
                     const refsUsed = data.remainingRefs - prev.remainingRefs;
 
@@ -606,7 +658,7 @@ export class TLBRuntime<T = ParsedCell> {
                     recordFailure(result.error);
                 }
             } catch (e) {
-                if (e instanceof DecodeDepthError || e instanceof RangeError) throw e;
+                if (e instanceof DecodeLimitError || e instanceof RangeError) throw e;
                 // Try next constructor on failure
                 if (e instanceof Error) {
                     recordFailure(e);
@@ -614,9 +666,11 @@ export class TLBRuntime<T = ParsedCell> {
             }
         }
 
+        if (lastError && !(lastError instanceof ConstructorMismatch)) return { success: false, error: lastError };
         return {
             success: false,
             error:
+                partialMatch ??
                 lastError ??
                 new ConstructorMismatch(`Failed to deserialize type ${type.name}: no matching constructor found`),
         };
@@ -629,6 +683,7 @@ export class TLBRuntime<T = ParsedCell> {
         args: TLBFieldType[] = [],
         initialVariables?: Map<string, number | bigint>,
         context?: ParameterContext,
+        reservedRefs?: number,
     ): DecodeFrame<T> {
         const kind = type.constructors.length > 1 ? `${type.name}_${constructor.name}` : type.name;
 
@@ -1873,6 +1928,33 @@ export class TLBRuntime<T = ParsedCell> {
             }
         }
 
+        let tailField: TLBField | undefined;
+        let tailRefs = reservedRefs;
+        const conditionalRefs: _TLBMathExpr[] = [];
+        if (tailRefs !== undefined) {
+            for (let i = constructor.fields.length - 1; i >= 0; i--) {
+                const f = constructor.fields[i];
+                if (f.implicit) continue;
+                const ft = f.fieldType;
+                if (
+                    ft.kind === 'TLBCondType' &&
+                    (ft.value.kind === 'TLBRefType' || ft.value.kind === 'TLBCellInsideType')
+                ) {
+                    conditionalRefs.push(ft.condition);
+                    continue;
+                }
+                if (
+                    f.subFields.length ||
+                    f.fieldType.kind === 'TLBRefType' ||
+                    f.fieldType.kind === 'TLBCellInsideType'
+                ) {
+                    tailRefs++;
+                    continue;
+                }
+                tailField = f;
+                break;
+            }
+        }
         for (const field of constructor.fields) {
             // Determine field name: use provided name or generate anon0, anon1, etc. for anonymous fields
             const fieldName = field.name || `anon${anonFieldIndex++}`;
@@ -1995,6 +2077,17 @@ export class TLBRuntime<T = ParsedCell> {
                     value[fieldName] = subfields;
                 }
             } else {
+                let expectedRefs = field === tailField ? tailRefs : undefined;
+                if (expectedRefs !== undefined && conditionalRefs.length) {
+                    const evaluator = new MathExprEvaluator(variables);
+                    try {
+                        for (const condition of conditionalRefs) if (evaluator.evaluate(condition)) expectedRefs++;
+                    } catch (error) {
+                        // A suffix controlled by the field being decoded has no known size yet.
+                        if (!(error instanceof UnboundVariableError)) throw error;
+                        expectedRefs = undefined;
+                    }
+                }
                 value[fieldName] = yield* this.deserializeField(
                     field,
                     slice,
@@ -2002,6 +2095,7 @@ export class TLBRuntime<T = ParsedCell> {
                     constructor,
                     args,
                     childContext,
+                    expectedRefs,
                 );
 
                 finishField(field, fieldName);
@@ -2452,6 +2546,7 @@ export class TLBRuntime<T = ParsedCell> {
         ctxConstructor: TLBConstructor,
         ctxArgs: TLBFieldType[],
         context?: ParameterContext,
+        reservedRefs?: number,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
     ): DecodeFrame<T, any> {
         const value = yield* this.deserializeFieldType(
@@ -2461,6 +2556,7 @@ export class TLBRuntime<T = ParsedCell> {
             ctxConstructor,
             ctxArgs,
             context,
+            reservedRefs,
         );
 
         if (
@@ -2558,6 +2654,7 @@ export class TLBRuntime<T = ParsedCell> {
         ctxConstructor: TLBConstructor,
         ctxArgs: TLBFieldType[],
         context?: ParameterContext,
+        reservedRefs?: number,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
     ): DecodeFrame<T, any> {
         // Merge context parameters into variables for evaluation
@@ -2711,6 +2808,7 @@ export class TLBRuntime<T = ParsedCell> {
                         ctxConstructor,
                         ctxArgs,
                         context,
+                        reservedRefs,
                     );
                 }
                 if (fieldType.name === 'Bool') {
@@ -2729,6 +2827,9 @@ export class TLBRuntime<T = ParsedCell> {
                     return readAddress(slice, fieldType.name);
                 }
 
+                if (fieldType.name === 'SnakeString') {
+                    return readSnakeString(slice, this.config.maxSnakeDepth ?? Infinity);
+                }
                 if (fieldType.name === 'Any') {
                     return loadRemainingCell(slice);
                 }
@@ -3026,9 +3127,11 @@ export class TLBRuntime<T = ParsedCell> {
                         : type.constructors[0]?.resultParameters
                           ? undefined
                           : nestedContext,
+                    reservedRefs,
                 );
                 if (!typeResult.success) {
                     if (
+                        typeResult.error instanceof MatchedTagDataError ||
                         typeResult.error instanceof ConstructorMismatch ||
                         typeResult.error instanceof UnsupportedAddressError
                     )
@@ -3209,6 +3312,7 @@ export class TLBRuntime<T = ParsedCell> {
                             ctxConstructor,
                             ctxArgs,
                             context,
+                            i + 1 === times ? reservedRefs : undefined,
                         ),
                     );
                 }
@@ -3225,6 +3329,7 @@ export class TLBRuntime<T = ParsedCell> {
                         ctxConstructor,
                         ctxArgs,
                         context,
+                        reservedRefs,
                     );
                 }
                 return undefined;
@@ -4282,6 +4387,11 @@ export class TLBRuntime<T = ParsedCell> {
             }
 
             case 'TLBNamedType': {
+                if (fieldType.name === 'SnakeString') {
+                    if (typeof value !== 'string') throw new TLBDataError('SnakeString requires a string');
+                    writeSnakeString(value, builder, this.config.maxSnakeDepth ?? Infinity);
+                    break;
+                }
                 if (fieldType.name === 'Any') {
                     builder.storeSlice(value.beginParse());
                     break;
@@ -4297,11 +4407,12 @@ export class TLBRuntime<T = ParsedCell> {
                 // Handle Maybe type: nothing$0 (tag 0) or just$1 (tag 1) with value field
                 if (fieldType.name === 'Maybe') {
                     const args = fieldType.arguments ?? [];
-                    if (args.length < 1) {
+                    const maybe = this.typeMap.get('Maybe');
+                    const concrete = maybe?.constructors.every((c) => !c.parameters.length);
+                    if (!args.length && !concrete) {
                         throw new TLBDataError('Maybe requires one argument: the inner type (X)');
                     }
 
-                    const maybe = this.typeMap.get('Maybe');
                     const kind = value?.kind;
                     if (
                         (maybe?.constructors.length === 1 && kind === 'Maybe') ||
@@ -4317,9 +4428,10 @@ export class TLBRuntime<T = ParsedCell> {
                             return (
                                 fields.length === 1 &&
                                 !!field.name &&
-                                field.fieldType.kind === 'TLBNamedType' &&
-                                field.fieldType.name === c.parameters[0]?.variable.name &&
-                                !field.fieldType.arguments.length
+                                (concrete ||
+                                    (field.fieldType.kind === 'TLBNamedType' &&
+                                        field.fieldType.name === c.parameters[0]?.variable.name &&
+                                        !field.fieldType.arguments.length))
                             );
                         });
                         if (matches.length !== 1)
@@ -4830,8 +4942,8 @@ export function runtimeBySchema<T = TypedCell>(schema: string): TLBRuntime<T> {
 }
 
 export function runtimeBy<T = TypedCell>(schema: string | Cell, config?: Partial<TLBRuntimeConfig>): TLBRuntime<T> {
-    if (typeof schema === 'string') return unwrap(TLBRuntime.compile<T>(schema, config));
-    throw new TLBSchemaError('Not implemented');
+    if (typeof schema !== 'string') throw new TLBSchemaError('Expected TL-B text; pass cells to decodeCell');
+    return unwrap(TLBRuntime.compile<T>(schema, config));
 }
 
 /** @deprecated Use runtimeBy instead. */

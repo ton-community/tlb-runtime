@@ -38,7 +38,40 @@ export function normalizeBitString(bits: BitString): BitString {
     return new BitString(newBuffer, 0, length);
 }
 
-export function toCell(data: string): Result<Cell> {
+export type CellInput = Cell | ArrayBuffer | ArrayBufferView | string;
+
+function isCell(input: CellInput): input is Cell {
+    return input != null && typeof input === 'object' && 'asSlice' in input && typeof input.asSlice === 'function';
+}
+
+function isArrayBuffer(value: unknown): boolean {
+    try {
+        // The native getter also recognizes detached buffers and buffers from another realm.
+        Reflect.get(ArrayBuffer.prototype, 'byteLength', value);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+export function toCell(data: CellInput): Result<Cell> {
+    if (typeof data !== 'string') {
+        let view: ArrayBufferView;
+        try {
+            if (isCell(data)) return { success: true, value: data };
+            view = ArrayBuffer.isView(data) ? data : new DataView(data);
+        } catch (cause) {
+            const message = isArrayBuffer(data) ? 'Invalid BoC' : 'Expected a Cell, BoC bytes or a BoC string';
+            return { success: false, error: new TLBDataError(message, cause) };
+        }
+        try {
+            const roots = Cell.fromBoc(Buffer.from(view.buffer, view.byteOffset, view.byteLength));
+            if (roots.length !== 1) return { success: false, error: new TLBDataError('Expected exactly one BoC root') };
+            return { success: true, value: roots[0] };
+        } catch (cause) {
+            return { success: false, error: new TLBDataError('Invalid BoC', cause) };
+        }
+    }
     try {
         return { success: true, value: Cell.fromBase64(data) };
     } catch (_) {

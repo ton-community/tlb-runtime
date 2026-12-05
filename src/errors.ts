@@ -7,6 +7,8 @@ export class TLBRuntimeError extends Error {
     }
 }
 
+export class DecodeLimitError extends TLBRuntimeError {}
+
 export class TLBSchemaError extends TLBRuntimeError {}
 
 export class TLBDataError extends TLBRuntimeError {}

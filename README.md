@@ -10,15 +10,21 @@ npm install @ton-community/tlb-runtime
 
 ## Usage
 
-For new code, use `runtimeBy(schema)` and `decodeCell(schema, cell)` or `runtime.decodeCell(cell)`. The deprecated schema factory `parseTLB` uses the previous schema compiler to preserve its built-in types and normalized field names. A runtime created this way keeps that compiler when its schema changes. The previous names `parseTLB`, `parseCell` and `runtime.parseCell` remain available with deprecation annotations. Use `TypedCell` for decoded records and `DecodedCell` for field values in place of the deprecated `ParsedCell` type.
+For new code, use `runtimeBy(schema)` and `decodeCell(schema, cell)` or `runtime.decodeCell(cell)`. The deprecated schema factory `parseTLB` uses the previous schema compiler to preserve its built-in types and normalized field names. A runtime created this way keeps that compiler when switching between TL-B schemas. The previous names `parseTLB`, `parseCell` and `runtime.parseCell` remain available with deprecation annotations. Use `TypedCell` for decoded records and `DecodedCell` for field values in place of the deprecated `ParsedCell` type.
 
 Pair the deprecated free `encodeCell(schema, data)` with `parseCell(schema, cell)` for alpha.4 records. Pair `runtime.encodeCell(data)` with `runtime.decodeCell(cell)` or the free `decodeCell(schema, cell)` for current schemas. A declared `VarInteger 5` uses a five-bit length prefix in the legacy format and a three-bit prefix in the current format. Choose the compiler that wrote the cell when reading stored data.
 
-For a factory that returns a `Result`, use `TLBRuntime.compile(schema, config)` with the current compiler. `TLBRuntime.from(schema, config)` retains the alpha.4 compiler, including normalized field names such as `const0` and the original length prefix for declared `VarInteger` fields.
+For a factory that returns a `Result`, use `TLBRuntime.compile(schema, config)` with the current compiler. `TLBRuntime.from(tlbText, config)` retains the alpha.4 compiler, including normalized field names such as `const0` and the original length prefix for declared `VarInteger` fields.
 
-Root inference tries earlier declarations after an incomplete tag, or when a tagless candidate lacks a reference or fails its constraints or result arguments. A failed payload read or invalid data behind a fully matched root or nested tag reports an error. Pass `{ rootType }` to `runtime.decodeCell` to read a different declaration explicitly, including an earlier tagless root.
+Root inference tries earlier declarations after an incomplete tag, or when a tagless candidate lacks a reference or fails its constraints or result arguments. If a tagged constructor consumes its tag and then fails to read its payload or leaves data at its exact boundary, the decoder reports the error even inside an explicitly selected root. A successfully decoded tagged field identifies only that field. If its enclosing tagless constructor reads further fields and leaves trailing data, exact decoding can still select a fully consuming sibling or another root. Pass `{ rootType }` to `runtime.decodeCell` to read a different declaration explicitly, including an earlier tagless root.
+
+Pass a single-root BoC as an `ArrayBuffer` or a byte view such as `Uint8Array`, `DataView` or Node.js `Buffer` directly to `decodeCell`. For views, only the selected byte range is read. To require the decoder to consume every bit and reference in the root, use `runtime.decodeCell(bytes, { exact: true })`. You can also supply `rootType` to check a specific declaration. By default, decoding allows trailing root data. Exact mode tries alternative constructors for a named inline field at the end of the root bits, including through a bound type parameter, an active conditional field or the last element of a repetition. Direct trailing reference fields and reference groups reserve their own slots. The suffix scan does not expand repetitions, named wrappers or type parameters into reference slots. A conditional reference reserves a slot when its already decoded flag is set. During root inference, an integer read that runs out of bits raises a read error even in exact mode; pass `rootType` to select an earlier, shorter declaration. Exact decoding allows up to 4096 retries per call across root selection and constructor choices that must satisfy the exact boundary. Ordinary constructor selection inside referenced cells and dictionary values does not spend this budget. Set `maxExactRetries: 0` to allow the first attempt at each exact choice with no retries. Exhaustion raises `DecodeLimitError`. Exact consumption does not guarantee a unique value: two tagless elements with overlapping widths can split the same bits differently. Earlier ambiguous fields use declaration order; give their constructors distinct tags when later fields depend on that choice.
 
 With `autoText` enabled (the default), `bits` fields with a whole number of bytes decode as strings when their bytes form valid UTF-8 text. Tabs and line breaks are allowed. Invalid UTF-8 and other control characters keep the value as a `BitString`, preserving the original bytes for encoding.
+
+An inline `SnakeString` must end its cell because it consumes the remaining bits and the continuation reference. Use `^SnakeString` for repeated values or when more fields follow. The decoder validates UTF-8 across the whole chain and reports malformed input as `TLBDataError`. Set `maxSnakeDepth` to limit the number of cells per string.
+
+`runtime.toTLB()` returns the same string as `runtime.schema`, including the original comments and whitespace.
 
 ### Simple
 
@@ -52,6 +58,75 @@ if (unpack.success) {
 }
 // { unpack: { kind: 'Foo', x: 42 } }
 ```
+
+### Export types for an editor or application
+
+```typescript
+import '@ton-community/tlb-runtime/type-export.js';
+import { runtimeBy } from '@ton-community/tlb-runtime';
+const runtime = runtimeBy('_ x:# = Foo;');
+```
+
+#### JSON Schema
+
+Decimal strings for bigint values may have leading zeros. Dictionary keys in the exported schema use canonical decimal spelling, such as `"1"` and `"0"`.
+
+```typescript
+const editorSchema = runtime.toJSONSchema({ rootType: 'Foo', title: 'Schema for Foo' });
+console.log(JSON.stringify(editorSchema, null, 2));
+```
+
+```json
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Schema for Foo",
+    "$ref": "#/definitions/Foo",
+    "definitions": {
+        "Foo": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "const": "Foo"
+                },
+                "x": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295,
+                    "description": "#"
+                }
+            },
+            "required": ["kind", "x"],
+            "additionalProperties": false,
+            "description": "Foo — _"
+        }
+    }
+}
+```
+
+#### Type declarations
+
+```typescript
+const declarations = runtime.toTypeScript({ rootType: 'Foo' });
+console.log(declarations);
+```
+
+```typescript
+/** Foo */
+export type Foo = {
+    /** _ x:# = Foo; */
+    kind: 'Foo';
+    /** # */
+    x: number;
+};
+```
+
+The optional `type-export.js` entry installs the export methods. Import it in the build script or application module that generates types. Applications using the main entry alone bundle only the codec and its existing dependencies.
+
+Give `editorSchema` to a Draft-07 validator or JSON editor. Save `declarations` as a TypeScript file and import its types in the application. Both exports follow the selected root and specialize parameterized fields such as `Either Boc Data`. Use `args: [8]` for a numeric root parameter. With no root option, the JSON schema selects the last declared type and keeps the other exported definitions available.
+
+TypeScript describes decoded values, including native `Cell`, `Dictionary`, and `BitString` objects. The JSON schema describes editor values. A cell is a Base64 BoC string in JSON and needs conversion to a live `Cell` for encoding. A dictionary uses an object with decimal keys and entry values, which the encoder accepts. Convert decoded dictionary entries explicitly with `Object.fromEntries(dictionary)` before serializing. Use decimal strings to preserve large integers.
+
+JSON Schema validates the object structure and static bounds. The runtime checks constraints that depend on field values during encoding or decoding. Unbound field types appear as `unknown` in TypeScript and accept any JSON value. Export throws `TLBSchemaError` if expansion exceeds 512 definitions, 32 nested instantiations, or 4096 characters in an expanded TL-B type name.
 
 ## TEP-74 Fungible tokens (Jettons)
 

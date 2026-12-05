@@ -1,6 +1,7 @@
 import { ast } from '@ton-community/tlb-parser';
 import * as legacy from '@ton-community/tlb-codegen';
 
+import { validateSnakeTails } from './snake-string';
 import type { TLBBinaryOp, TLBUnaryOp, TLBField, TLBFieldType, TLBMathExpr, TLBType, TLBVariable } from './types';
 
 // Codegen represents expressions as class instances; the codec uses tagged records.
@@ -113,5 +114,6 @@ export function compileLegacySchema(schema: string) {
         });
         types.set(name, { name, constructors });
     }
+    validateSnakeTails(types);
     return { types, lastTypeName: tree.declarations.at(-1)?.combinator.name };
 }
