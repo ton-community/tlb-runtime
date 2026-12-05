@@ -59,6 +59,25 @@ if (unpack.success) {
 // { unpack: { kind: 'Foo', x: 42 } }
 ```
 
+### Import a Tolk ABI cell layout
+
+The optional converter accepts compiler ABI 1.0 and produces TL-B declarations for supported cell layouts
+
+```typescript
+import { runtimeBy } from '@ton-community/tlb-runtime';
+import { abiToTLB } from '@ton-community/tlb-runtime/tolk-abi';
+
+const schema = abiToTLB(abi);
+const runtime = runtimeBy(schema);
+const storage = runtime.decodeCell(cell, { rootType: 'Storage', exact: true });
+```
+
+The converter checks all declarations in the input, emits the standard TL-B definitions needed by the layout and throws `TLBSchemaError` when a layout cannot be represented. Unsupported inputs include custom serializers, enum tags wider than 63 bits, unions with a `nullLiteral` variant and structs with a physical field named `kind`
+
+Keep the original ABI for getters, events and contract metadata. Applications that need dynamic serialization directly against the ABI can use the [official Tolk ABI client](https://github.com/ton-blockchain/tolk-abi-to-typescript)
+
+To verify the standalone declarations for the fixture contracts, set `TLBC_BIN` to the tlbc binary from TON v2026.11 and run `npm run test:tlbc`
+
 ### Export types for an editor or application
 
 ```typescript
