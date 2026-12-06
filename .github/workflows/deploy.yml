@@ -4,7 +4,6 @@ on:
   push:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
-      - "v[0-9]+.[0-9]+.[0-9]+-alpha.[0-9]+"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -57,9 +56,7 @@ jobs:
         run: yarn run build
 
       - name: Publish
-        env:
-          DIST_TAG: ${{ contains(github.ref_name, '-') && 'next' || 'latest' }}
-        run: npm publish --access public --tag "$DIST_TAG"
+        run: npm publish --access public
 
   release:
     name: Create GitHub Release
