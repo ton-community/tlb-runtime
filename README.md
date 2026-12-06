@@ -59,6 +59,35 @@ if (unpack.success) {
 // { unpack: { kind: 'Foo', x: 42 } }
 ```
 
+### Import a Tolk ABI cell layout
+
+The optional converter accepts compiler ABI 1.0 and produces TL-B declarations for supported cell layouts
+
+```typescript
+import { runtimeBy } from '@ton-community/tlb-runtime';
+import { abiToTLB } from '@ton-community/tlb-runtime/tolk-abi';
+
+const schema = abiToTLB(abi);
+const runtime = runtimeBy(schema);
+const storage = runtime.decodeCell(cell, { rootType: 'Storage', exact: true });
+```
+
+For contract ABIs the converter exports storage (including deployment storage), message bodies, events and their dependencies. For an unnamed root, the generated declaration wraps its layout in a `value` field. A compiler ABI with empty storage and no messages or events raises `TLBSchemaError`. Getter-only types stay in the ABI. Standalone declaration lists that omit all storage and message/event metadata export every concrete declaration. The converter emits the standard TL-B definitions needed by the layout and throws `TLBSchemaError` when a layout cannot be represented. Unsupported inputs include custom serializers, enum tags wider than 63 bits, unions with a `nullLiteral` variant and structs with a physical field named `kind`
+
+For an unnamed root, use `Storage`, `DeploymentStorage`, `IncomingMessageN`, `ExternalMessageN`, `OutgoingMessageN` or `EventN`. The suffix `N` is the one-based position in the corresponding ABI array. Inserting a message earlier in the array shifts the numbers of later unnamed roots. Named message bodies keep their declared type names. A shared type uses the name of its first root, and a name already in use gets a trailing `X` until it is unique.
+
+Use the names in the generated TL-B for `rootType`. An underscore in a type name becomes `X` (for example, `Storage_v2` becomes `StorageXv2`), with additional trailing `X` characters if the name is already taken. This keeps standalone roots distinct from union constructors in decoded records.
+
+An inline union such as `uint8 | uint16` with tags `0` and `1` generates `TolkUnionOfuint8Oruint16`. Its second variant decodes with `kind: "TolkUnionOfuint8Oruint16_variant1"`. When every variant is a struct with its own opcode, the type names alone identify the union, for example `TolkUnionOfIncreaseCounterOrResetCounter`. Other non-ordinal tag patterns appear in readable names as bit strings. If a variant name contains `Or` or `WithTags` (for example, `Order`), a short digest before `Of` distinguishes names that could otherwise coincide. Compound or long unions use a short digest of their layout. These names are also used in TypeScript and JSON Schema exports.
+
+The converter targets compiler-generated ABIs. For hand-written recursive declarations it does not check whether every type has a finite value.
+
+Tolk strings preserve their UTF-8 content. Re-encoding a string can use different snake cell boundaries and change the root hash.
+
+Keep the original compiler ABI for getters, events and contract metadata. Applications that need dynamic serialization directly against the ABI can use the [official Tolk ABI client](https://github.com/ton-blockchain/tolk-abi-to-typescript)
+
+To verify the standalone declarations for the fixture contracts, set `TLBC_BIN` to the tlbc binary from TON v2026.11 and run `npm run test:tlbc`
+
 ### Export types for an editor or application
 
 ```typescript
